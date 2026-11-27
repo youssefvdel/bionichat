@@ -18,7 +18,7 @@ use rune::{
     el, row, text,
 };
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection};
-use rune_kit::{Kit, Spinner};
+use rune_kit::Kit;
 use rune_theme_opencode as theme;
 
 /// OpenCode's titlebar band. 40 pt keeps the caption buttons comfortable and
@@ -38,6 +38,13 @@ static MAXIMIZE: Icon = Icon {
     name: "maximize",
     view: 16.0,
     body: r#"<rect x="3.5" y="3.5" width="9" height="9" rx="1.5" stroke="currentColor" fill="none"/>"#,
+};
+
+/// The two-way arrow an edit call wears in OpenCode's header.
+static DIFF: Icon = Icon {
+    name: "diff",
+    view: 16.0,
+    body: r#"<path d="M2.5 5.5H11M8.5 3L11 5.5L8.5 8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.5 10.5H5M7.5 8L5 10.5L7.5 13" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -60,7 +67,6 @@ enum Status {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tone {
     Plain,
-    Muted,
     Add,
     Del,
 }
@@ -69,6 +75,17 @@ struct Line {
     n: u32,
     text: &'static str,
     tone: Tone,
+}
+
+/// What a call reveals when expanded. The two tools read differently: a shell
+/// call is a command and its output in separate boxes, an edit is a numbered
+/// region of a file.
+enum Body {
+    Shell {
+        command: &'static str,
+        out: &'static str,
+    },
+    Code(&'static [Line]),
 }
 
 /// One tool call, drawn as OpenCode's `BasicTool` panel: a header with the
@@ -80,18 +97,11 @@ struct Call {
     subject: &'static str,
     /// `+3 -2` when the tool changed a file.
     diff: Option<(u32, u32)>,
-    lines: &'static [Line],
+    body: Body,
     elapsed: &'static str,
     status: Status,
 }
 
-
-/// A shell call's body, as OpenCode prints it: the command, then its output.
-const SHELL_LINES: &[Line] = &[
-    Line { n: 1, text: "$ cargo test -p bionichat-core", tone: Tone::Plain },
-    Line { n: 2, text: "running 43 tests", tone: Tone::Muted },
-    Line { n: 3, text: "test result: ok. 43 passed; 0 failed", tone: Tone::Muted },
-];
 
 /// An edit call's body: the changed region, added lines tinted.
 const EDIT_LINES: &[Line] = &[
@@ -107,8 +117,10 @@ const EDIT_LINES: &[Line] = &[
 
 struct Server {
     name: &'static str,
+    /// How many tools the server registers, and their names: `tools/core`
+    /// lists `read`, `write`, `edit`, `bash`, `skill` — five, in one server.
     tools: usize,
-    busy: bool,
+    lists: &'static str,
 }
 
 struct State {
@@ -134,27 +146,30 @@ impl Default for State {
                 Call {
                     id: 1,
                     icon: &theme::icons::TERMINAL,
-                    subject: "cargo test -p bionichat-core",
+                    subject: "Shell",
                     diff: None,
-                    lines: SHELL_LINES,
+                    body: Body::Shell {
+                        command: "cargo test -p bionichat-core",
+                        out: "running 43 tests\n\ntest result: ok. 43 passed; 0 failed",
+                    },
                     elapsed: "1.2s",
                     status: Status::Running,
                 },
                 Call {
                     id: 2,
-                    icon: &theme::icons::CODE,
-                    subject: "crates/bionichat/src/main.rs",
+                    icon: &DIFF,
+                    subject: "docs/plans/agent-architecture-2026-11-27.md",
                     diff: Some((3, 2)),
-                    lines: EDIT_LINES,
+                    body: Body::Code(EDIT_LINES),
                     elapsed: "0.4s",
                     status: Status::Running,
                 },
             ],
-            servers: vec![
-                Server { name: "core", tools: 5, busy: true },
-                Server { name: "filesystem", tools: 2, busy: true },
-                Server { name: "playwright", tools: 1, busy: false },
-            ],
+            servers: vec![Server {
+                name: "core",
+                tools: 5,
+                lists: "read · write · edit · bash · skill",
+            }],
             expanded: Vec::new(),
         }
     }
@@ -273,12 +288,9 @@ fn nav(s: &State, k: &Kit) -> El {
                 .rows(s.servers.iter().map(|server| {
                     SidebarRow::new(server.name)
                         .icon(&theme::icons::SERVER)
+                        .subtitle(server.lists)
+                        .height(44.0)
                         .detail(server.tools.to_string())
-                        .trailing(if server.busy {
-                            Spinner::new().size(12.0).color(k.c.text_faint).build(k)
-                        } else {
-                            el().size(6.0, 6.0).radius(3.0).fill(k.c.text_faint)
-                        })
                         .select_only()
                         .build(k)
                 })),
@@ -302,7 +314,6 @@ fn nav(s: &State, k: &Kit) -> El {
 fn tone_ink(k: &Kit, tone: Tone) -> Color {
     match tone {
         Tone::Plain => k.c.text_base,
-        Tone::Muted => k.c.text_muted,
         Tone::Add | Tone::Del => k.c.text_base,
     }
 }
@@ -347,24 +358,24 @@ fn tool_panel(call: &Call, open: bool, k: &Kit) -> El {
         );
 
     if let Some((added, removed)) = call.diff {
-        head = head
-            .child(el().w(4.0))
-            .child(
+        head = head.child(el().w(4.0));
+        if added > 0 {
+            head = head.child(
                 text(format!("+{added}"))
                     .font(TextStyle::new(12.0, 400.0).mono().lh(16.0))
                     .color(k.c.success.icon),
-            )
-            .child(
+            );
+        }
+        if removed > 0 {
+            head = head.child(
                 text(format!("-{removed}"))
                     .font(TextStyle::new(12.0, 400.0).mono().lh(16.0))
                     .color(k.c.danger.icon),
             );
+        }
     }
 
     head = head.child(el().grow(1.0));
-    if call.status == Status::Running {
-        head = head.child(Spinner::new().size(12.0).color(k.c.text_faint).build(k));
-    }
     head = head
         .child(
             text(call.elapsed)
@@ -375,8 +386,7 @@ fn tool_panel(call: &Call, open: bool, k: &Kit) -> El {
             el()
                 .size(16.0, 16.0)
                 .center()
-                .child(icon(&theme::icons::CHEVRON_DOWN, 14.0).color(k.c.text_faint))
-                .rotate(if open { 3.1416 } else { 0.0 }),
+                .child(icon(&theme::icons::CHEVRON_GRABBER_VERTICAL, 14.0).color(k.c.text_faint)),
         );
 
     let mut panel = col()
@@ -388,47 +398,79 @@ fn tool_panel(call: &Call, open: bool, k: &Kit) -> El {
         .child(head);
 
     if open {
-        let mut body = col().w_full().pb(6.0).gap(0.0);
-        for line in call.lines {
-            let tile = match line.tone {
-                Tone::Add => k.c.success.icon.alpha(0.10),
-                Tone::Del => k.c.danger.icon.alpha(0.08),
-                _ => Color::TRANSPARENT,
+        let mut body = col().w_full().pb(6.0);
+        let lines: &[Line] = match &call.body {
+            Body::Shell { command, out } => {
+                // No gutter: a shell call is two panes, not a file. The command
+                // and the output get their own surface so the pair cannot run
+                // together into one wall.
+                return panel.child(
+                    col()
+                        .w_full()
+                        .px(12.0)
+                        .pt(2.0)
+                        .pb(10.0)
+                        .gap(6.0)
+                        .child(shell_box(command, k.c.text_base, k))
+                        .child(shell_box(out, k.c.text_muted, k)),
+                );
+            }
+            Body::Code(lines) => lines,
+        };
+        for line in lines {
+            let (tile, edge) = match line.tone {
+                Tone::Add => (k.c.success.icon.alpha(0.08), k.c.success.icon),
+                Tone::Del => (k.c.danger.icon.alpha(0.08), k.c.danger.icon),
+                _ => (Color::TRANSPARENT, Color::TRANSPARENT),
             };
             body = body.child(
                 row()
                     .w_full()
-                    .h(18.0)
-                    .px(10.0)
-                    .gap(12.0)
+                    .h(20.0)
                     .center_y()
                     .fill(tile)
+                    // the 2 pt edge marks a changed line even in a greyscale view
+                    .child(el().w(2.0).h_full().fill(edge))
                     .child(
-                        text(line.n.to_string())
-                            .font(TextStyle::new(11.0, 400.0).mono().lh(16.0))
-                            .color(k.c.text_muted)
-                            .align(Align::End)
-                            .w(26.0),
+                        row()
+                            .w(48.0)
+                            .h_full()
+                            .pr(10.0)
+                            .center_y()
+                            .child(
+                                text(line.n.to_string())
+                                    .font(TextStyle::new(11.0, 400.0).mono().lh(16.0))
+                                    .color(k.c.text_muted)
+                                    .align(Align::End)
+                                    .w_full(),
+                            ),
                     )
+                    .child(el().w(1.0).h_full().fill(k.c.border_weak))
                     .child(
                         text(line.text)
-                            .font(TextStyle::new(12.0, 400.0).mono().lh(16.0))
-                            .color(tone_ink(k, line.tone)),
+                            .font(TextStyle::new(12.0, 400.0).mono().lh(18.0))
+                            .color(tone_ink(k, line.tone))
+                            .ml(10.0),
                     ),
             );
         }
-        panel = panel.child(
-            col().w_full().padding(6.0).child(
-                col()
-                    .w_full()
-                    .radius(k.radius.sm)
-                    .fill(k.c.bg_base)
-                    .padding(6.0)
-                    .child(body),
-            ),
-        );
+        panel = panel.child(body);
     }
     panel
+}
+
+/// One pane of a shell call: monospace, wrapped, on its own surface.
+fn shell_box(body: &'static str, ink: Color, k: &Kit) -> El {
+    col()
+        .w_full()
+        .radius(k.radius.sm)
+        .fill(k.c.layer_03)
+        .padding(10.0)
+        .child(
+            text(body)
+                .font(TextStyle::new(12.0, 400.0).mono().lh(18.0))
+                .color(ink),
+        )
 }
 
 /// The session card: a header naming what the board is watching, then the live
@@ -478,7 +520,6 @@ fn live(s: &State, k: &Kit) -> El {
                 .child(text("/").font(k.ty.small).color(k.c.text_muted))
                 .child(text("Live").font(k.ty.small).color(k.c.text_muted))
                 .child(el().grow(1.0))
-                .child(Spinner::new().size(14.0).color(k.c.text_faint).build(k))
                 .child(
                     text(s.port.to_string())
                         .font(TextStyle::new(12.0, 400.0).mono().lh(16.0))
