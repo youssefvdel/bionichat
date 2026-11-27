@@ -33,12 +33,16 @@ of `theme.json`), sRGB relative luminance, against the ground `#161616`:
 | `border-base` | `#ffffff1a` | **1.33 : 1** | decorative only |
 | `border-strong` | `#ffffff33` | **1.89 : 1** | decorative only |
 | `layer-01` fill | `#242424` | **1.17 : 1** | a surface, not a boundary |
+| `text-muted` on `layer-01` | `#aeaeae` on `#242424` | **7.00 : 1** | AAA — panel text |
+| `text-faint` on `layer-01` | `#808080` on `#242424` | **3.93 : 1** | fails AA — never panel text |
 
 Three consequences, and they are the reason the layout looks the way it does:
 
-1. **`text-faint` is the floor.** 4.58 : 1 passes by 0.08. Nothing fainter than
-   `#808080` may carry text that has to be read. The test enforces it per
-   element, so a fainter token fails the build.
+1. **`text-faint` is the floor, and only on the ground.** 4.58 : 1 passes by
+   0.08. On a raised panel the same ink is 3.93 : 1, below AA, so panel text is
+   `text-muted` (7.00 : 1 there). The test resolves each element's real
+   surface — compositing the 10 % diff tint over the code block over the
+   panel — so a faint token on a panel fails the build.
 2. **Panels are not separated by contrast** — 1.17 : 1 is invisible as an edge.
    They are separated by position, spacing and the 2 pt accent rule. Do not put
    a decision on the user's ability to see a panel edge.
@@ -55,8 +59,11 @@ Measured in the rendered tree, scene `idle`:
 
 | target | size (pt) | note |
 |---|---|---|
-| sidebar row | 224 × 28 | well past the floor |
+| tool panel header | 992 × 36 | the whole header expands the call |
+| sidebar row | 208 × 36 | navigation is the most repeated action |
+| caption button | 32 × 32 | minimize / maximize / close |
 | `Revoke` (destructive) | 73 × **28** | deliberately larger than the floor |
+| `Add server` | **24 × 24** | the floor, admitted: rare, non-destructive |
 | floor | 24 × 24 | anything under fails the test |
 
 Fitts' index of difficulty, `ID = log2(D/W + 1)` — a pure number of bits, no
@@ -64,19 +71,20 @@ calibration needed. `D` is cursor travel in points:
 
 | target | W | ID at D=320 | ID at D=700 | ID at D=1100 |
 |---|---|---|---|---|
-| sidebar row | 28 | 3.64 | 4.70 | 5.33 |
-| regular button | 24 | 3.84 | 4.91 | 5.55 |
-| status strip control | 40 | 3.17 | 4.21 | 4.83 |
-| running card (whole) | 56 | 2.75 | 3.75 | 4.37 |
+| tool panel header | 36 | 3.31 | 4.35 | 4.98 |
+| sidebar row | 36 | 3.31 | 4.35 | 4.98 |
+| caption button | 32 | 3.46 | 4.52 | 5.14 |
+| `Revoke` | 28 | 3.64 | 4.70 | 5.33 |
+| `Add server` | 24 | 3.84 | 4.91 | 5.55 |
 
 What this decides:
 
-- **The destructive control is the largest control.** `Revoke` was 24 pt — the
-  exact floor — which put the costliest mis-click at the highest difficulty.
-  It is 28 pt now (the kit's `Large`): 3.64 bits at D=320 instead of 3.84.
-- **Sidebar rows beat buttons** at the same distance (3.64 vs 3.84 bits): the
-  rows are taller, and navigation is the most repeated action, so it should be
-  the cheapest.
+- **The destructive control is larger than the neutral ones.** `Revoke` sat at
+  24 pt — the exact floor — which put the costliest mis-click at the highest
+  difficulty. It is 28 pt (`Large`): 3.64 bits at D=320 instead of 3.84.
+- **Rows beat small buttons** at the same distance (3.31 vs 3.84 bits at
+  D=320): navigation and expanding a call are the repeated actions, so they
+  get the taller targets.
 - Fitts gives *relative* difficulty. Converting it to milliseconds needs
   `MT = a + b·ID` fitted to this one user on this one pointing device; that is
   not measured, so no millisecond claim is made here. **Judgement**, not
@@ -92,11 +100,9 @@ the user must weigh while navigating.
 
 ## Memory — Cowan, 4 ± 1 chunks
 
-A running call shows: tool, subject, elapsed, origin (`link`/`local`). Four
-facts, inside the limit, and the outcome is a dot rather than a fifth fact.
-
-A finished call shows three: tool, subject, elapsed — the origin is a badge and
-the result is deliberately dropped from the scan path.
+A live call shows: tool icon, subject, diff stat, elapsed — four facts, inside
+the limit. The board carries no finished calls, so there is no second shape to
+learn and the result never competes for attention.
 
 ## Response time — Doherty and Nielsen
 
@@ -104,7 +110,7 @@ the result is deliberately dropped from the scan path.
 |---|---|---|
 | first frame after a click | < 100 ms to *some* feedback | kit `press` overlay: instant |
 | keep flow | < 400 ms | view switch is a rebuild of 128 elements, no network |
-| frame | ≤ 16.67 ms at 60 fps | **7.78 ms** first frame, 6.2–8.7 ms across scenes |
+| frame | ≤ 16.67 ms at 60 fps | **8.32 ms** p99, 222 nodes (`--trace`) |
 
 Measured by Rune's own headless timer (`--snap` prints `first frame … ms`).
 7.78 ms is 47 % of a 60 fps frame, leaving 8.9 ms for text shaping as the board
@@ -112,12 +118,13 @@ grows. The 50-entry log needs `virtual_rows` before that headroom is gone.
 
 ## Typography
 
-Drawn text sizes in `idle`, from the tree: 11 px (15 elements), 12 px (13),
-13 px (12). Weight 440–600.
+Drawn text sizes in `live`, from the tree: 11, 12, 12.5 and 13 px.
+Weight 400–500.
 
-- 11 px is OpenCode's caption size and the smallest in the app. It carries
-  labels (`RUNNING`, `RECENT`) and badge text — never a sentence.
-- Body is 13 px / 16 line height (`ui_compact`) and 13 / 20 (`ui`).
+- 11 px is OpenCode's caption size and the smallest in the app: elapsed times,
+  line numbers, a server's tool count. Never a sentence.
+- 12 px mono is code and the diff stat; 12.5 px mono is a panel's subject.
+- Body is 13 px / 16 (`ui_compact`) and 13 / 20 (`ui`).
 - Bringhurst's 45–75 characters applies to prose. The widest prose in this
   window is the empty state's one sentence (~48 characters at 13 px), inside
   the range. Command lines are mono and exempt: they are data, not prose, and

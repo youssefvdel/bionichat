@@ -1,178 +1,283 @@
 //! bionichat: the Rune window.
 //!
-//! Every colour, size and text style comes from `rune-theme-opencode`, which is
-//! `@opencode/ui`'s tokens as data, and every control from `rune-kit`, whose
-//! components carry the same names as OpenCode's. Nothing here is hand-picked,
-//! so the window measures like OpenCode Desktop instead of drifting from it.
+//! Colours, type and components come from `rune-theme-opencode` (which is
+//! `@opencode/ui`'s token set as data) and `rune-kit`, so this window measures
+//! like OpenCode Desktop. Nothing here is a hand-picked hex.
 //!
-//! The data is still fake. `State` is the shape the hub fills; wiring it is the
-//! next step (`docs/specs/app-layer.md`).
+//! The tool-call row follows OpenCode's own `BasicTool`:
+//! `packages/session-ui/src/components/basic-tool.css` — a 28 pt compact row,
+//! a 16 pt indicator, a 13/500 title, the command inline in 13 pt mono, the
+//! arrow at the trailing edge, and the detail on expand.
+//!
+//! Data is still fake. `State` is the shape the hub fills; wiring it is
+//! `docs/specs/app-layer.md`.
 #![forbid(unsafe_code)]
 
-use rune::{App, AppSpec, Color, Cx, El, Titlebar, Tx, col, el, row, text};
-use rune_kit::shell::{Sidebar, SidebarHeader, SidebarRow, SidebarSection, WindowTitlebar};
-use rune_kit::{Badge, Button, Card, Divider, Kit};
+use rune::{
+    icon, Align, App, AppSpec, Color, Cx, El, Icon, ResizeEdge, TextStyle, Titlebar, Tx, WindowOptions, col,
+    el, row, text,
+};
+use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection};
+use rune_kit::{Kit, Spinner};
 use rune_theme_opencode as theme;
 
-/// The band that holds the breadcrumb and the window controls. 40 points is
-/// OpenCode Desktop's, and matches the kit's toolbar height below it.
+/// OpenCode's titlebar band. 40 pt keeps the caption buttons comfortable and
+/// matches the strip height below it.
 const TITLEBAR: f32 = 40.0;
+/// The sidebar's width. Wide enough for `playwright` at 13 pt plus its count.
+const SIDEBAR: f32 = 240.0;
+/// OpenCode centres a session at 744 pt (`container-session` in its tokens).
+const COLUMN: f32 = 744.0;
+/// A borderless window's resize grips. 5 pt is enough to grab, small enough to
+/// never eat a click meant for content.
+const GRIP: f32 = 5.0;
+
+/// Maximize has no glyph in the theme's set; it is a plain square outline, the
+/// same weight as the other 16 pt caption glyphs.
+static MAXIMIZE: Icon = Icon {
+    name: "maximize",
+    view: 16.0,
+    body: r#"<rect x="3.5" y="3.5" width="9" height="9" rx="1.5" stroke="currentColor" fill="none"/>"#,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum View {
     #[default]
-    Overview,
+    Live,
     Projects,
     Settings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CallStatus {
+enum Status {
     Running,
     Ok,
     Failed,
 }
 
-struct Call {
-    tool: &'static str,
-    /// The command or path, as the agent typed it.
-    subject: &'static str,
-    /// The first line of what came back.
-    result: &'static str,
-    elapsed: &'static str,
-    status: CallStatus,
-    remote: bool,
+/// How a line reads in a tool panel's body. OpenCode tints added and removed
+/// lines; the theme's success/danger ink carries the tint, never a fresh hex.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Plain,
+    Muted,
+    Add,
+    Del,
 }
+
+struct Line {
+    n: u32,
+    text: &'static str,
+    tone: Tone,
+}
+
+/// One tool call, drawn as OpenCode's `BasicTool` panel: a header with the
+/// subject and its diff stat, and a numbered body behind the chevron.
+struct Call {
+    id: u32,
+    icon: &'static Icon,
+    /// The path or command the header names.
+    subject: &'static str,
+    /// `+3 -2` when the tool changed a file.
+    diff: Option<(u32, u32)>,
+    lines: &'static [Line],
+    elapsed: &'static str,
+    status: Status,
+}
+
+
+/// A shell call's body, as OpenCode prints it: the command, then its output.
+const SHELL_LINES: &[Line] = &[
+    Line { n: 1, text: "$ cargo test -p bionichat-core", tone: Tone::Plain },
+    Line { n: 2, text: "running 43 tests", tone: Tone::Muted },
+    Line { n: 3, text: "test result: ok. 43 passed; 0 failed", tone: Tone::Muted },
+];
+
+/// An edit call's body: the changed region, added lines tinted.
+const EDIT_LINES: &[Line] = &[
+    Line { n: 88, text: "    let header = row().h(36.0).px(10.0);", tone: Tone::Plain },
+    Line { n: 89, text: "    let body = col().gap(6.0);", tone: Tone::Plain },
+    Line { n: 89, text: "    let body = col().gap(12.0).padding(4.0);", tone: Tone::Del },
+    Line { n: 90, text: "    let head = row().h(32.0);", tone: Tone::Del },
+    Line { n: 90, text: "    let panel = col().radius(k.radius.md);", tone: Tone::Add },
+    Line { n: 91, text: "        .border(1.0, k.c.border_weak)", tone: Tone::Add },
+    Line { n: 92, text: "        .fill(k.c.layer_02);", tone: Tone::Add },
+    Line { n: 93, text: "    panel.child(header).child(body)", tone: Tone::Plain },
+];
 
 struct Server {
     name: &'static str,
     tools: usize,
-    note: &'static str,
+    busy: bool,
 }
 
 struct State {
     view: View,
+    /// The public link lives in Settings, never on the board.
     link: Option<&'static str>,
+    port: u16,
     sessions: usize,
     calls: Vec<Call>,
     servers: Vec<Server>,
+    /// Which calls the user expanded. OpenCode's detail is closed by default.
+    expanded: Vec<u32>,
 }
 
 impl Default for State {
-    /// The busy scene. Scenes below narrow it; the app starts on the same data
-    /// a snapshot shows, so a screenshot is never a special case.
     fn default() -> Self {
         State {
-            view: View::Overview,
+            view: View::Live,
             link: Some("kfgepc72im6k.opentunnel.xyz"),
+            port: 8787,
             sessions: 2,
             calls: vec![
                 Call {
-                    tool: "core_bash",
-                    subject: "$ cargo test -p bionichat-core",
-                    result: "running 43 tests",
+                    id: 1,
+                    icon: &theme::icons::TERMINAL,
+                    subject: "cargo test -p bionichat-core",
+                    diff: None,
+                    lines: SHELL_LINES,
                     elapsed: "1.2s",
-                    status: CallStatus::Running,
-                    remote: true,
+                    status: Status::Running,
                 },
                 Call {
-                    tool: "core_read",
+                    id: 2,
+                    icon: &theme::icons::CODE,
                     subject: "crates/bionichat/src/main.rs",
-                    result: "1: //! bionichat: the Rune window.",
-                    elapsed: "4ms",
-                    status: CallStatus::Ok,
-                    remote: false,
-                },
-                Call {
-                    tool: "core_bash",
-                    subject: "$ ls -la ~/Projects/Bionichat",
-                    result: "Cargo.toml  crates  docs  tools  vendor",
-                    elapsed: "84ms",
-                    status: CallStatus::Ok,
-                    remote: true,
-                },
-                Call {
-                    tool: "core_edit",
-                    subject: "docs/HANDOFF.md",
-                    result: "replaced 1 occurrence",
-                    elapsed: "12ms",
-                    status: CallStatus::Ok,
-                    remote: false,
+                    diff: Some((3, 2)),
+                    lines: EDIT_LINES,
+                    elapsed: "0.4s",
+                    status: Status::Running,
                 },
             ],
             servers: vec![
-                Server { name: "core", tools: 5, note: "5 tools · core_bash running" },
-                Server { name: "filesystem", tools: 2, note: "2 tools · last call 4ms" },
-                Server { name: "playwright", tools: 1, note: "1 tool · idle" },
+                Server { name: "core", tools: 5, busy: true },
+                Server { name: "filesystem", tools: 2, busy: true },
+                Server { name: "playwright", tools: 1, busy: false },
             ],
+            expanded: Vec::new(),
         }
     }
 }
 
-/// A sidebar row's dot: the only colour that changes with state.
-fn dot(color: Color) -> El {
-    el().size(8.0, 8.0).radius(4.0).fill(color)
-}
-
-fn status_color(k: &Kit, status: CallStatus) -> Color {
+fn status_color(k: &Kit, status: Status) -> Color {
     match status {
-        CallStatus::Running => k.c.info.icon,
-        CallStatus::Ok => k.c.success.icon,
-        CallStatus::Failed => k.c.danger.icon,
+        Status::Running => k.c.info.icon,
+        Status::Ok => k.c.success.icon,
+        Status::Failed => k.c.danger.icon,
     }
 }
 
-/// The mark and the current view: what the window is, at a glance.
-fn titlebar(s: &State, k: &Kit, cx: &Cx<State>) -> El {
+/// The card's dot: a failure anywhere on the board outranks everything else.
+fn hub_color(s: &State, k: &Kit) -> Color {
+    if s.calls.iter().any(|c| c.status == Status::Failed) {
+        status_color(k, Status::Failed)
+    } else {
+        status_color(k, Status::Ok)
+    }
+}
+
+// ---------------------------------------------------------------- title bar
+
+/// A caption button: 32 pt square, its glyph centred, no drag.
+fn caption(
+    glyph: &'static Icon,
+    label: &'static str,
+    hover: Color,
+    k: &Kit,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    el()
+        .size(32.0, 32.0)
+        .center()
+        .radius(k.radius.sm)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .no_window_drag()
+        .hover(hover)
+        .on_press_tx(press)
+        .child(icon(glyph, 16.0).color(k.c.icon_muted))
+}
+
+/// The app draws its own band, so the window is borderless and these are the
+/// only window controls. Drag the empty part of the band to move it.
+fn titlebar(s: &State, k: &Kit) -> El {
     let place = match s.view {
-        View::Overview => "Overview",
+        View::Live => "Live",
         View::Projects => "Projects",
         View::Settings => "Settings",
     };
-    WindowTitlebar::from_insets(cx.chrome_insets())
-        .leading(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(text("bionichat").font(k.ty.ui_medium).color(k.c.text_base))
-                .child(text("/").font(k.ty.small).color(k.c.text_faint))
-                .child(text(place).font(k.ty.small).color(k.c.text_muted)),
-        )
-        .trailing_padding(10.0)
-        .trailing(match s.link {
-            Some(host) => Badge::new(host).build(k),
-            None => Badge::new("offline").build(k),
-        })
-        .build(k)
+    row()
+        .key("titlebar")
+        .w_full()
+        .h(TITLEBAR)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .fill(k.c.bg_deep)
+        .window_drag()
+        .child(text("bionichat").font(k.ty.ui_medium).color(k.c.text_base))
+        .child(text("/").font(k.ty.small).color(k.c.text_faint))
+        .child(text(place).font(k.ty.small).color(k.c.text_muted))
+        .child(el().grow(1.0))
+        .child(caption(&theme::icons::MINUS, "Minimize", k.c.hover, k, |_, tx| {
+            tx.minimize()
+        }))
+        .child(caption(&MAXIMIZE, "Maximize", k.c.hover, k, |_, tx| {
+            tx.toggle_maximized()
+        }))
+        .child(caption(&theme::icons::CLOSE, "Close", k.c.hover, k, |_, tx| {
+            tx.close_window()
+        }))
 }
 
+// ------------------------------------------------------------------ sidebar
+
 fn nav(s: &State, k: &Kit) -> El {
-    let row_for = |view: View, name: &'static str| {
+    let item = |view: View, name: &'static str, glyph: &'static Icon| {
         SidebarRow::new(name)
+            .icon(glyph)
+            .height(32.0)
             .selected(s.view == view)
             .on_select(move |s: &mut State, _: &mut Tx| s.view = view)
+            .build(k)
     };
+
+    // The section's action, as OpenCode's session list has: a 24 pt target,
+    // quiet until hovered.
+    let add = el()
+        .size(24.0, 24.0)
+        .center()
+        .radius(k.radius.sm)
+        .role("button")
+        .label("Add server")
+        .focusable(true)
+        .hover(k.c.hover)
+        .child(icon(&theme::icons::PLUS, 14.0).color(k.c.icon_muted));
+
     Sidebar::new()
-        .header(
-            SidebarHeader::new("bionichat")
-                .count(s.servers.len())
-                .build(k),
-        )
-        .section(
-            SidebarSection::new("Views")
-                .row(row_for(View::Overview, "Overview").build(k))
-                .row(row_for(View::Projects, "Projects").build(k)),
+        .child(
+            col()
+                .w_full()
+                .px(8.0)
+                .pt(10.0)
+                .gap(1.0)
+                .child(item(View::Live, "Live", &theme::icons::STATUS))
+                .child(item(View::Projects, "Projects", &theme::icons::FOLDER))
+                .child(item(View::Settings, "Settings", &theme::icons::SETTINGS_GEAR)),
         )
         .section(
             SidebarSection::new("Servers")
+                .action(add)
                 .rows(s.servers.iter().map(|server| {
                     SidebarRow::new(server.name)
+                        .icon(&theme::icons::SERVER)
                         .detail(server.tools.to_string())
-                        .status(match server.note.contains("running") {
-                            true => rune_kit::shell::RowStatus::Busy,
-                            false => rune_kit::shell::RowStatus::Other(
-                                el().size(6.0, 6.0).radius(3.0).fill(k.c.text_faint),
-                            ),
+                        .trailing(if server.busy {
+                            Spinner::new().size(12.0).color(k.c.text_faint).build(k)
+                        } else {
+                            el().size(6.0, 6.0).radius(3.0).fill(k.c.text_faint)
                         })
                         .select_only()
                         .build(k)
@@ -192,138 +297,335 @@ fn nav(s: &State, k: &Kit) -> El {
         .build(k)
 }
 
-/// The status strip: the one place that answers "is anything happening".
-fn strip(s: &State, k: &Kit) -> El {
-    let (label, tint) = match s.link {
-        Some(host) => (host, k.c.success.icon),
-        None => ("no public link", k.c.text_faint),
-    };
-    row()
-        .w_full()
-        .h(40.0)
-        .px(16.0)
-        .gap(16.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_base)
-        .child(row().gap(8.0).center_y().child(dot(tint)).child(
-            text(label).font(k.ty.mono).color(k.c.text_muted),
-        ))
-        .child(Divider::vertical().build(k).h(16.0))
-        .child(
-            text(format!(
-                "{} sessions · {} calls",
-                s.sessions,
-                s.calls.len()
-            ))
-            .font(k.ty.small)
-            .color(k.c.text_faint),
-        )
-        .child(el().grow(1.0))
-        // Fitts: the destructive action gets the larger target (28 pt, not 24),
-        // so the costliest mis-click is the hardest one to make.
-        .child(Button::new("Revoke").control_size(rune_kit::ControlSize::Large).build(k))
+// -------------------------------------------------------------- tool calls
+
+fn tone_ink(k: &Kit, tone: Tone) -> Color {
+    match tone {
+        Tone::Plain => k.c.text_base,
+        Tone::Muted => k.c.text_muted,
+        Tone::Add | Tone::Del => k.c.text_base,
+    }
 }
 
-/// A running call: the one thing the eye is looking for, so it keeps the
-/// result preview and a live duration.
-fn running_card(call: &Call, k: &Kit) -> El {
-    Card::new()
-        .accent(status_color(k, call.status))
-        .title(call.tool, None)
-        .action(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(Badge::new(if call.remote { "link" } else { "local" }).build(k))
-                .child(text(call.elapsed).font(k.ty.mono).color(k.c.text_faint)),
-        )
-        .child(text(call.subject).font(k.ty.mono).color(k.c.text_base))
-        .child(text(call.result).font(k.ty.mono).color(k.c.text_muted).max_lines(1))
-        .build(k)
-}
+/// A tool call, drawn as OpenCode's `BasicTool` panel: a bordered header with
+/// the subject and its diff stat, the body behind the chevron.
+///
+/// The header is 36 pt and the panel spans the column, so the click target is
+/// the whole header — past WCAG 2.5.8's 24 pt floor.
+fn tool_panel(call: &Call, open: bool, k: &Kit) -> El {
+    let id = call.id;
 
-/// A finished call: two lines is all a log needs. The status dot carries the
-/// outcome, so the result text stays out of the scan path.
-fn call_row(call: &Call, k: &Kit) -> El {
-    row()
+    let mut head = row()
         .w_full()
+        .h(36.0)
         .px(10.0)
-        .py(8.0)
-        .gap(10.0)
+        .gap(6.0)
         .center_y()
-        .radius(k.radius.md)
-        .child(dot(status_color(k, call.status)))
-        .child(text(call.tool).font(k.ty.ui_compact).color(k.c.text_base))
-        .child(Badge::new(if call.remote { "link" } else { "local" }).build(k))
+        .role("button")
+        .label(format!("{} {}", call.subject, call.elapsed))
+        .focusable(true)
+        .hover(k.c.hover)
+        .on_press(move |s: &mut State| match s.expanded.iter().position(|x| *x == id) {
+            Some(at) => {
+                s.expanded.remove(at);
+            }
+            None => s.expanded.push(id),
+        })
+        .child(
+            icon(call.icon, 14.0).color(if call.status == Status::Running {
+                k.c.icon_muted
+            } else {
+                tone_ink(k, Tone::Plain)
+            }),
+        )
         .child(
             text(call.subject)
-                .font(k.ty.mono)
-                .color(k.c.text_muted)
+                .font(TextStyle::new(12.5, 400.0).mono().lh(16.0))
+                .color(k.c.text_base)
                 .truncate()
-                .grow(1.0)
                 .min_w(0.0),
-        )
-        .child(text(call.elapsed).font(k.ty.mono).color(k.c.text_faint))
-}
+        );
 
-/// The board. Running first, because that is the question the window answers.
-fn board(s: &State, k: &Kit) -> El {
-    let mut running = col().w_full().gap(8.0);
-    let mut recent = col().w_full();
-    let mut any_running = false;
-    for call in &s.calls {
-        match call.status {
-            CallStatus::Running => {
-                any_running = true;
-                running = running.child(running_card(call, k));
-            }
-            _ => recent = recent.child(call_row(call, k)),
-        }
+    if let Some((added, removed)) = call.diff {
+        head = head
+            .child(el().w(4.0))
+            .child(
+                text(format!("+{added}"))
+                    .font(TextStyle::new(12.0, 400.0).mono().lh(16.0))
+                    .color(k.c.success.icon),
+            )
+            .child(
+                text(format!("-{removed}"))
+                    .font(TextStyle::new(12.0, 400.0).mono().lh(16.0))
+                    .color(k.c.danger.icon),
+            );
     }
-    if !any_running {
-        running = running.child(
-            col()
-                .w_full()
-                .h(56.0)
+
+    head = head.child(el().grow(1.0));
+    if call.status == Status::Running {
+        head = head.child(Spinner::new().size(12.0).color(k.c.text_faint).build(k));
+    }
+    head = head
+        .child(
+            text(call.elapsed)
+                .font(TextStyle::new(11.0, 400.0).mono().lh(16.0))
+                .color(k.c.text_muted),
+        )
+        .child(
+            el()
+                .size(16.0, 16.0)
                 .center()
-                .gap(2.0)
-                .radius(k.radius.md)
-                .fill(k.c.layer_01)
-                .child(text("No calls running.").font(k.ty.ui_medium).color(k.c.text_muted))
-                .child(
-                    text("Start the link and connect an agent.")
-                        .font(k.ty.caption())
-                        .color(k.c.text_faint),
-                ),
+                .child(icon(&theme::icons::CHEVRON_DOWN, 14.0).color(k.c.text_faint))
+                .rotate(if open { 3.1416 } else { 0.0 }),
+        );
+
+    let mut panel = col()
+        .key(format!("tool-{}", call.id))
+        .w_full()
+        .radius(k.radius.md)
+        .border(1.0, k.c.border_weak)
+        .fill(k.c.layer_02)
+        .child(head);
+
+    if open {
+        let mut body = col().w_full().pb(6.0).gap(0.0);
+        for line in call.lines {
+            let tile = match line.tone {
+                Tone::Add => k.c.success.icon.alpha(0.10),
+                Tone::Del => k.c.danger.icon.alpha(0.08),
+                _ => Color::TRANSPARENT,
+            };
+            body = body.child(
+                row()
+                    .w_full()
+                    .h(18.0)
+                    .px(10.0)
+                    .gap(12.0)
+                    .center_y()
+                    .fill(tile)
+                    .child(
+                        text(line.n.to_string())
+                            .font(TextStyle::new(11.0, 400.0).mono().lh(16.0))
+                            .color(k.c.text_muted)
+                            .align(Align::End)
+                            .w(26.0),
+                    )
+                    .child(
+                        text(line.text)
+                            .font(TextStyle::new(12.0, 400.0).mono().lh(16.0))
+                            .color(tone_ink(k, line.tone)),
+                    ),
+            );
+        }
+        panel = panel.child(
+            col().w_full().padding(6.0).child(
+                col()
+                    .w_full()
+                    .radius(k.radius.sm)
+                    .fill(k.c.bg_base)
+                    .padding(6.0)
+                    .child(body),
+            ),
         );
     }
+    panel
+}
+
+/// The session card: a header naming what the board is watching, then the live
+/// calls. Nothing here is history; finished calls leave the board.
+fn live(s: &State, k: &Kit) -> El {
+    let running: Vec<&Call> = s
+        .calls
+        .iter()
+        .filter(|c| c.status == Status::Running)
+        .collect();
+
+    let mut body = col().w_full().gap(6.0).padding(10.0);
+    if running.is_empty() {
+        body = body.child(
+            row()
+                .h(36.0)
+                .px(10.0)
+                .center_y()
+                .child(
+                    text("No tool calls running.")
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted),
+                ),
+        );
+    } else {
+        for call in running {
+            body = body.child(tool_panel(call, s.expanded.contains(&call.id), k));
+        }
+    }
+
+    let card = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .radius(k.radius.lg)
+        .border(1.0, k.c.border_weak)
+        .fill(k.c.layer_01)
+        .child(
+            row()
+                .w_full()
+                .h(44.0)
+                .px(14.0)
+                .gap(8.0)
+                .center_y()
+                .child(el().size(8.0, 8.0).radius(4.0).fill(hub_color(s, k)))
+                .child(text("hub").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(text("/").font(k.ty.small).color(k.c.text_muted))
+                .child(text("Live").font(k.ty.small).color(k.c.text_muted))
+                .child(el().grow(1.0))
+                .child(Spinner::new().size(14.0).color(k.c.text_faint).build(k))
+                .child(
+                    text(s.port.to_string())
+                        .font(TextStyle::new(12.0, 400.0).mono().lh(16.0))
+                        .color(k.c.text_muted),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(k.c.border_weak))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(body),
+        );
+
     col()
         .w_full()
         .grow(1.0)
+        .min_h(0.0)
         .padding(16.0)
-        .gap(8.0)
-        .scroll(rune::ScrollSpec::default())
-        .child(section_label("RUNNING", k))
-        .child(running)
-        .child(el().h(8.0))
-        .child(section_label("RECENT", k))
-        .child(recent)
+        .child(card)
 }
 
-fn section_label(name: &'static str, k: &Kit) -> El {
-    text(name)
-        .font(rune::TextStyle::new(11.0, 600.0).tracking(0.6))
-        .color(k.c.text_faint)
-}
+// ----------------------------------------------------------------- settings
 
-fn empty_view(title: &'static str, body: &'static str, k: &Kit) -> El {
-    col()
+fn setting_row(label: &'static str, value: El, k: &Kit) -> El {
+    row()
         .w_full()
+        .min_h(32.0)
+        .gap(12.0)
+        .center_y()
+        .child(
+            text(label)
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .w(120.0),
+        )
+        .child(value)
+}
+
+/// The public link lives here, not on the board: it is a credential for the
+/// machine, and the Overview is a place other people see over a shoulder.
+fn settings(s: &State, k: &Kit) -> El {
+    let link = match s.link {
+        Some(host) => row()
+            .gap(8.0)
+            .center_y()
+            .child(el().size(8.0, 8.0).radius(4.0).fill(k.c.success.icon))
+            .child(
+                text(host)
+                    .font(TextStyle::new(13.0, 400.0).mono().lh(20.0))
+                    .color(k.c.text_base),
+            ),
+        None => row()
+            .gap(8.0)
+            .center_y()
+            .child(el().size(8.0, 8.0).radius(4.0).fill(k.c.text_faint))
+            .child(text("off").font(k.ty.ui).color(k.c.text_faint)),
+    };
+
+    col()
+        .w(COLUMN)
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .padding(24.0)
+        .scroll(rune::ScrollSpec::default())
+        .child(
+            text("Public link")
+                .font(TextStyle::new(11.0, 600.0).tracking(0.6).lh(16.0))
+                .color(k.c.text_faint),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .padding(12.0)
+                .radius(k.radius.lg)
+                .fill(k.c.layer_01)
+                .child(setting_row("Address", link, k))
+                .child(setting_row(
+                    "Port",
+                    text(s.port.to_string())
+                        .font(TextStyle::new(13.0, 400.0).mono().lh(20.0))
+                        .color(k.c.text_base),
+                    k,
+                ))
+                .child(setting_row(
+                    "Sessions",
+                    text(s.sessions.to_string())
+                        .font(TextStyle::new(13.0, 400.0).mono().lh(20.0))
+                        .color(k.c.text_base),
+                    k,
+                ))
+                .child(
+                    row()
+                        .w_full()
+                        .min_h(32.0)
+                        .gap(8.0)
+                        .center_y()
+                        .child(el().grow(1.0))
+                        .child(
+                            rune_kit::Button::new("Copy link")
+                                .control_size(rune_kit::ControlSize::Regular)
+                                .build(k),
+                        )
+                        .child(
+                            rune_kit::Button::new("Revoke")
+                                .control_size(rune_kit::ControlSize::Large)
+                                .build(k),
+                        ),
+                ),
+        )
+        .child(
+            text("Anyone with this link can run tools on this machine.")
+                .font(k.ty.caption())
+                .color(k.c.text_faint),
+        )
+}
+
+fn placeholder(title: &'static str, body: &'static str, k: &Kit) -> El {
+    col()
+        .w(COLUMN)
         .grow(1.0)
         .center()
         .gap(6.0)
         .child(text(title).font(k.ty.ui_medium).color(k.c.text_base))
         .child(text(body).font(k.ty.ui).color(k.c.text_muted))
+}
+
+// --------------------------------------------------------------------- view
+
+/// Eight resize grips: a borderless window has no frame, so the edges must be
+/// grabbable explicitly.
+fn resize_grips() -> [El; 8] {
+    let g = GRIP;
+    [
+        el().key("rz-n").pin(Some(g), Some(0.0), Some(g), None).h(g).window_resize(ResizeEdge::North),
+        el().key("rz-s").pin(Some(g), None, Some(g), Some(0.0)).h(g).window_resize(ResizeEdge::South),
+        el().key("rz-w").pin(Some(0.0), Some(g), None, Some(g)).w(g).window_resize(ResizeEdge::West),
+        el().key("rz-e").pin(None, Some(g), Some(0.0), Some(g)).w(g).window_resize(ResizeEdge::East),
+        el().key("rz-nw").pin(Some(0.0), Some(0.0), None, None).size(g, g).window_resize(ResizeEdge::NorthWest),
+        el().key("rz-ne").pin(None, Some(0.0), Some(0.0), None).size(g, g).window_resize(ResizeEdge::NorthEast),
+        el().key("rz-sw").pin(Some(0.0), None, None, Some(0.0)).size(g, g).window_resize(ResizeEdge::SouthWest),
+        el().key("rz-se").pin(None, None, Some(0.0), Some(0.0)).size(g, g).window_resize(ResizeEdge::SouthEast),
+    ]
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -333,48 +635,46 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .min_h(0.0)
         .fill(k.c.bg_base)
-        .child(strip(s, k))
         .child(match s.view {
-            View::Overview => board(s, k),
-            View::Projects => empty_view(
+            View::Live => live(s, k),
+            View::Projects => placeholder(
                 "No projects yet",
                 "Folders you add here become the file roots the agent works in.",
                 k,
             ),
-            View::Settings => empty_view(
-                "Settings",
-                "Tunnel, autostart and paths land here next.",
-                k,
-            ),
+            View::Settings => settings(s, k),
         });
-    rune_kit::root(
-        col()
-            .w_full()
-            .h_full()
-            .fill(k.c.bg_base)
-            .child(titlebar(s, k, cx))
-            .child(
-                row()
-                    .grow(1.0)
-                    .w_full()
-                    .child(el().w(240.0).h_full().child(nav(s, k)))
-                    .child(main),
-            ),
-        [],
-    )
+
+    let base = col()
+        .w_full()
+        .h_full()
+        .fill(k.c.bg_base)
+        .child(titlebar(s, k))
+        .child(
+            row()
+                .grow(1.0)
+                .w_full()
+                .child(el().w(SIDEBAR).h_full().child(nav(s, k)))
+                .child(el().grow(1.0).h_full().min_w(0.0).child(main)),
+        )
+        .children(resize_grips());
+
+    rune_kit::root(base, [])
 }
 
 fn main() {
-    // macOS builds the GPU device on a thread while AppKit starts; elsewhere
-    // this is a no-op. Either way it must run before the window exists.
     rune::prewarm_gpu();
     App::new(AppSpec::<State> {
         scenes: &[
+            ("live", |_| {}),
             ("idle", |s| {
                 for call in &mut s.calls {
-                    if call.status == CallStatus::Running {
-                        call.status = CallStatus::Ok;
-                    }
+                    call.status = Status::Ok;
+                }
+            }),
+            ("failed", |s| {
+                if let Some(call) = s.calls.last_mut() {
+                    call.status = Status::Failed;
                 }
             }),
             ("empty", |s| {
@@ -382,29 +682,23 @@ fn main() {
                 s.link = None;
                 s.sessions = 0;
             }),
-            ("failed", |s| {
-                if let Some(call) = s.calls.iter_mut().find(|c| c.status == CallStatus::Ok) {
-                    call.status = CallStatus::Failed;
-                    call.result = "error: no such file or directory";
-                }
+            ("open", |s| {
+                s.expanded = s.calls.iter().map(|c| c.id).collect();
             }),
-            ("projects", |s| s.view = View::Projects),
             ("settings", |s| s.view = View::Settings),
-            ("many", |s| {
-                s.servers = vec![
-                    Server { name: "core", tools: 5, note: "5 tools · idle" },
-                    Server { name: "playwright", tools: 1, note: "1 tool · idle" },
-                    Server { name: "postgres", tools: 4, note: "4 tools · idle" },
-                    Server { name: "fetch", tools: 2, note: "2 tools · idle" },
-                    Server { name: "filesystem", tools: 8, note: "8 tools · idle" },
-                    Server { name: "github", tools: 12, note: "12 tools · idle" },
-                ];
-            }),
+            ("projects", |s| s.view = View::Projects),
         ],
         fonts: theme::FONTS,
         families: theme::FAMILIES,
         ..AppSpec::new("bionichat", (1280.0, 720.0), State::default, view)
     })
-    .titlebar(Titlebar::new(TITLEBAR))
+    // A frameless window: the band above is the app's own, so no OS frame and
+    // no OS caption buttons. `controls(false)` keeps Rune from drawing a second
+    // set on Windows.
+    .window_options(WindowOptions {
+        borderless: true,
+        ..Default::default()
+    })
+    .titlebar(Titlebar::new(TITLEBAR).controls(false))
     .run();
 }

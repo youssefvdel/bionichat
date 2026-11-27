@@ -92,6 +92,46 @@ fn name_of(el: &Value) -> String {
     "?".into()
 }
 
+/// `#rrggbbaa` as channels in 0..=1. The tree writes every fill that way.
+fn rgba(hex: &str) -> Option<[f64; 4]> {
+    let h = hex.trim_start_matches('#');
+    let h = if h.len() == 6 { format!("{h}ff") } else { h.to_string() };
+    if h.len() != 8 {
+        return None;
+    }
+    let c = |i: usize| u8::from_str_radix(&h[i * 2..i * 2 + 2], 16).ok().map(|v| f64::from(v) / 255.0);
+    Some([c(0)?, c(1)?, c(2)?, c(3)?])
+}
+
+/// The opaque colour a point actually sees: its own fill over its parent's,
+/// over its parent's, to the window. A panel tinted 10% green over `layer_02`
+/// is a different surface from the root, and the contrast claim is about the
+/// surface the text sits on, not the window's.
+fn surface(path: &str, fills: &std::collections::HashMap<String, String>) -> [f64; 4] {
+    if let Some(hex) = fills.get(path) {
+        if let Some(top) = rgba(hex) {
+            if top[3] >= 1.0 {
+                return top;
+            }
+            let below = match path.rfind('/') {
+                Some(at) => surface(&path[..at], fills),
+                None => [0.0, 0.0, 0.0, 1.0],
+            };
+            let a = top[3];
+            return [
+                top[0] * a + below[0] * (1.0 - a),
+                top[1] * a + below[1] * (1.0 - a),
+                top[2] * a + below[2] * (1.0 - a),
+                1.0,
+            ];
+        }
+    }
+    match path.rfind('/') {
+        Some(at) => surface(&path[..at], fills),
+        None => [0.0, 0.0, 0.0, 1.0],
+    }
+}
+
 /// sRGB relative luminance, WCAG 2.x's formula.
 fn luminance(hex: &str) -> Option<f64> {
     let h = hex.trim_start_matches('#');
@@ -113,6 +153,15 @@ fn luminance(hex: &str) -> Option<f64> {
     Some(0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b))
 }
 
+fn hex_of(c: [f64; 4]) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (c[0] * 255.0).round() as u8,
+        (c[1] * 255.0).round() as u8,
+        (c[2] * 255.0).round() as u8
+    )
+}
+
 fn contrast(a: &str, b: &str) -> Option<f64> {
     let (la, lb) = (luminance(a)?, luminance(b)?);
     let (hi, lo) = (la.max(lb), la.min(lb));
@@ -120,7 +169,7 @@ fn contrast(a: &str, b: &str) -> Option<f64> {
 }
 
 /// The scenes the app ships, so a new view cannot skip the bar.
-const SCENES: &[&str] = &["idle", "failed", "empty", "projects", "settings", "many"];
+const SCENES: &[&str] = &["live", "open", "idle", "failed", "empty", "projects", "settings"];
 
 #[test]
 fn every_scene_meets_the_bar() {
@@ -160,11 +209,14 @@ fn every_scene_meets_the_bar() {
         }
 
         // 3. Body text stays readable against the surface it is drawn on.
-        let root_fill = els
+        let fills: std::collections::HashMap<String, String> = els
             .iter()
-            .find(|e| e["path"].as_str() == Some("/"))
-            .and_then(|e| e["fill"].as_str())
-            .unwrap_or("#161616");
+            .filter_map(|e| {
+                let path = e["path"].as_str()?;
+                let fill = e["fill"].as_str()?;
+                Some((path.to_string(), fill.to_string()))
+            })
+            .collect();
         for el in &els {
             let (Some(color), Some(text)) = (el["color"].as_str(), el["text"].as_str()) else {
                 continue;
@@ -172,14 +224,18 @@ fn every_scene_meets_the_bar() {
             if text.trim().is_empty() {
                 continue;
             }
-            let Some(ratio) = contrast(color, root_fill) else { continue };
+            let Some(ink) = rgba(color) else { continue };
+            let Some(path) = el["path"].as_str() else { continue };
+            let bg = surface(path, &fills);
+            let Some(ratio) = contrast(&hex_of(ink), &hex_of(bg)) else { continue };
             let size = el["textStyle"]["size"].as_f64().unwrap_or(13.0);
             let weight = el["textStyle"]["weight"].as_f64().unwrap_or(400.0);
             let large = size >= 24.0 || (size >= 18.66 && weight >= 700.0);
             let floor = if large { UI_EDGE } else { BODY_TEXT };
             if ratio < floor {
                 failures.push(format!(
-                    "{scene}: text {text:?} at {ratio:.2}:1 on {root_fill}, needs {floor:.1}:1 ({size:.0}px/{weight:.0})"
+                    "{scene}: text {text:?} at {ratio:.2}:1 on {}, needs {floor:.1}:1 ({size:.0}px/{weight:.0})",
+                    hex_of(bg)
                 ));
             }
         }
