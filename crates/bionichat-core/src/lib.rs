@@ -6,11 +6,13 @@ pub mod hub;
 pub mod mcp;
 pub mod policy;
 pub mod registry;
+pub mod settings;
 pub mod tunnel;
 
 pub use hub::{EventSink, Hub};
 pub use mcp::ToolInfo;
 pub use registry::{Decision, Registry, ServerSpec};
+pub use settings::Settings;
 pub use tunnel::{TunnelInfo, TunnelManager};
 
 /// Child processes on Windows must not flash a console window.

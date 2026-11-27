@@ -1,0 +1,55 @@
+name: check
+
+# One Rust workspace: the hub (`bionichat-core`), the Rune window
+# (`bionichat`) and the tool servers. There is no JS build and no bundle step
+# yet; packaging lands with the Rune bundler, and this file will grow then.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The hub and the tool servers have no GPU or windowing dependency, so
+      # they build and test on a bare runner. This is the contract that keeps
+      # `bionichat-core` shell-free: if it ever needs a display, this job fails.
+      - name: Hub and tools
+        run: |
+          cargo test -p bionichat-core
+          cargo build -p core -p bionichat-tunnel
+
+  # Rune draws with wgpu and needs a GPU (or a software Vulkan driver) to run.
+  # Building it is enough to catch API drift against the pinned rev; the
+  # headless UI checks run where a driver exists, which is the dev box today.
+  window:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: System libraries for winit and wgpu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libfontconfig1-dev libudev-dev libxkbcommon-dev \
+            libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libvulkan-dev
+
+      - name: Build the window
+        run: cargo build -p bionichat

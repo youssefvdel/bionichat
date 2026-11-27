@@ -4,6 +4,32 @@ Every user-visible change, newest first. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **The app is Rune now.** Tauri, the CEF runtime, React, Vite and the whole
+  JavaScript build are gone. One Rust workspace, one shell: `crates/bionichat`
+  draws with Rune on the GPU and takes its colours, components and fonts from
+  `rune-theme-opencode`, which is `@opencode/ui`'s own token set.
+- `apps/desktop` became `crates/bionichat` and joined the main workspace, so
+  there is one `Cargo.lock` and one `target/`.
+- Settings moved into `bionichat-core`, so a window and a headless run read the
+  same file.
+- CI builds and tests Rust only (`check.yml`); the Tauri workflow is gone.
+
+### Added
+
+- `docs/UI-MATH.md`: contrast, target sizes, Fitts and the frame budget, all
+  measured, with the commands that reproduce them.
+- `crates/bionichat/tests/ergonomics.rs`: fails `cargo test` when a rendered
+  target is under 24 × 24 pt or a text colour drops below its WCAG ratio.
+
+### Removed
+
+- `src-tauri/`, `src/`, `dist/`, `scripts/*.mjs`, `package.json`, `bun.lock`,
+  `vite.config.ts`, `tsconfig.json`, and the Tauri platform notes.
+
 ## [0.1.0] - 2026-11-25
 
 First release. Linux and Windows 11 proven; macOS builds in CI but is untested

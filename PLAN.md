@@ -141,3 +141,26 @@ Spec: `docs/specs/core-tools.md` (implemented 2026-11-26).
 
 Not yet proven: the packaged app on Windows and macOS; that lands with the Rune
 build (P21).
+
+
+## P23: the app layer — core owns the state, the shell owns the window
+
+Spec: `docs/specs/app-layer.md` (draft, round 0, 2026-11-27).
+
+The handoff framed the next step as "wire the hub into Rune". Measured, that is
+half the job: `src-tauri/src/lib.rs` is 999 lines and ≈600 of them are app logic
+(settings, projects, server rows, policy, registry hydration, supervisor) that
+`bionichat-core` does not hold. A Rune shell that only starts the hub would
+duplicate them, and the copies already drift — `hide_window` exists twice.
+
+- Tauri, React, Vite and CEF were deleted the same day (user decision: not
+  shipping Tauri). One workspace, one shell. So there is no wrapper step and no
+  parity constraint — the state moves into core once, shaped for Rune, with its
+  tests pinned first.
+- Pass 1 moves that state into core, one concern per commit, with its test.
+- Pass 2 is the smallest slice that puts real data in the Rune window: path dep
+  (proven to build across the workspace boundary), a tokio thread for the hub, an
+  `EventSink` that queues and calls `AppHandle::wake()`, and `poll` draining the
+  queue. Snapshots stay hermetic: the hub starts only when windowed.
+- Not in this phase: approvals UI, tunnel controls, Projects/Settings on real
+  data, deleting the Tauri crate.

@@ -1,0 +1,15 @@
+[package]
+name = "bionichat"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+bionichat-core = { path = "../bionichat-core" }
+rune = { workspace = true }
+rune-kit = { workspace = true }
+rune-theme-opencode = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }

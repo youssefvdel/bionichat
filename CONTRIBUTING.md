@@ -5,36 +5,37 @@ Issues and pull requests are welcome. Keep changes small and explain the
 
 ## Build
 
+Rust 1.95 or newer. One workspace, no JavaScript.
+
 ```bash
-bun install
-bun run build                 # frontend (Vite → dist/, gitignored)
-cargo build -p bionichat      # app (CEF is the default renderer)
+cargo build -p bionichat      # the window (Rune; pinned rev in Cargo.toml)
+cargo run   -p bionichat
 ```
 
-CEF needs `cmake` and `ninja` (plus MSVC on Windows). First build downloads
-Chromium once; afterwards it is cached in `target/`.
-
-After changing anything under `src/`, touch `src-tauri/build.rs` before
-building the app: the frontend is embedded at compile time and cargo does not
-notice `dist/` changed.
+First build downloads Rune from git and compiles wgpu; it takes a few minutes
+once and is cached in `target/` after that. Debug builds are large (816 MB);
+that is Rune's debug info, not a leak.
 
 ## Checks before a pull request
 
 ```bash
-bun run check                 # tsc --noEmit
-cargo test                    # hub, registry, policy, docx
-cargo clippy --workspace --all-targets -- -D warnings
-bun scripts/conformance.ts <public-url>/mcp   # black-box, needs a live link
+cargo test -p bionichat-core  # hub, registry, policy, tunnel, settings
+cargo test -p bionichat       # the UI's measurable promises
+cargo clippy --workspace --all-targets
 ```
 
-The conformance suite speaks raw MCP over HTTPS and does not import app code;
-it is the test that proves a release, not a claim about it.
+`cargo test -p bionichat` runs the headless scenes and checks target sizes and
+contrast against the rendered tree (`docs/UI-MATH.md`). If it fails it names the
+element and the number; fix the UI, not the threshold.
+
+The window needs no GPU on CI to *build*; running it does.
 
 ## Style
 
 - Rust: `cargo fmt`, clippy clean, no `unwrap` on paths a user can reach.
-- TypeScript: strict, no `any` in new code, Tailwind tokens from `src/index.css`
-  instead of raw hex.
+- Colours, sizes and text styles come from `rune_theme_opencode::kit(..)` and
+  `rune-kit` components. A raw hex in the window is a bug: it will drift from
+  OpenCode and break the contrast test when the pin moves.
 - Commit subjects: `area: what changed`, imperative, under 72 characters.
 
 ## Security

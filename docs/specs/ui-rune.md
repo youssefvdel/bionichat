@@ -1,6 +1,6 @@
 # Spec — bionichat UI on Rune
 
-Status: **draft, round 0** (2026-11-26)
+Status: **superseded** (2026-11-27) by `app-layer.md` and `../UI-MATH.md`; kept for the spike findings, not as the plan. It was never reviewed.
 
 Step 1 result: Rune `examples/hello` built in 2m57s on this box, rendered
 headless (`--snap` → 5,956-byte PNG, GPU init 2.1s, one frame, 12 instances).

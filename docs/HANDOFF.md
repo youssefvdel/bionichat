@@ -1,119 +1,119 @@
 # Handoff — 2026-11-27
 
-Written for a fresh agent picking this repo up cold. State below was verified on
-this box on 2026-11-27 (HEAD `1ed5135`, clean tree, remote in sync).
+Written after the shell switch. Everything below was verified on this box on
+2026-11-27. The tree was clean and remote-synced at `e07a5ca` before that
+switch; the switch is the next commit.
 
 ## What this is
 
 bionichat is a local MCP hub for one person's own machine: it merges every MCP
-server into one endpoint, shows what the agent is doing live, and can publish the
-endpoint through a public tunnel so a remote client (Windows PC, phone agent) can
-drive the same machine. Public repo: `github.com/youssefvdel/bionichat`,
-AGPL-3.0-or-later, release `v0.1.0` exists.
+server into one endpoint, shows what the agent is doing live, and can publish
+the endpoint through a public tunnel so a remote client (Windows PC, phone
+agent) can drive the same machine. Public repo `github.com/youssefvdel/bionichat`,
+AGPL-3.0-or-later, release `v0.1.0` exists (built from the old Tauri app).
 
-Two shells exist on purpose:
-
-- `src-tauri/` — the shipped Tauri + CEF app (legacy, works, 43 MB release zip).
-- `apps/desktop/` — the Rune app (new face of the product). It renders fake data
-  today; the hub is not wired in yet.
+**Tauri, React, Vite and CEF are gone as of this commit.** One Rust workspace,
+one UI: Rune, pinned at `4918969f04dce020f63b34e024368a86e5e1857d`. There is no
+JS build, no `node_modules`, no `dist/`.
 
 ## Layout
 
 | path | what |
 |---|---|
-| `crates/bionichat-core/` | hub, mcp, policy, registry, tunnel — no Tauri, no windowing |
-| `crates/bionichat-core/src/hub.rs` | MCP JSON-RPC, tool union, approvals, activity feed, image publishing |
-| `crates/bionichat-core/src/lib.rs` | `EventSink` trait (`emit(&str, Value)`) + `hide_window` |
-| `src-tauri/src/lib.rs` | Tauri commands; `TauriSink` forwards hub events to the window |
-| `apps/desktop/src/main.rs` | the whole Rune UI (single file, ~700 lines) |
+| `crates/bionichat-core/` | hub, mcp, policy, registry, tunnel, settings — no windowing |
+| `crates/bionichat-core/src/hub.rs` | MCP JSON-RPC, tool union, approvals, activity feed, images |
+| `crates/bionichat-core/src/settings.rs` | the settings file, shared with the window |
+| `crates/bionichat/src/main.rs` | the whole Rune window |
+| `crates/bionichat/tests/ergonomics.rs` | the UI's measured promises |
 | `tools/core/` | one built-in MCP server: `read write edit bash skill` |
-| `tools/bash/` | library behind `bash`: detached jobs, log, kill |
-| `docs/specs/ui-rune.md` | frozen UI spec (3 lenses, 2 clean rounds) |
-| `docs/UI-STACK.md` | why Rune beat Tauri |
-| `docs/spike/` | snapshots: `rune-titlebar.png`, `rune-projects.png`, `rune-settings.png` |
+| `tools/tunnel/` | the public-link helper |
+| `docs/UI-MATH.md` | contrast, target sizes, Fitts, frame budget — measured |
+| `docs/specs/app-layer.md` | the plan of record for the next step |
+
+Rune's own source for reading its API: `/tmp/opencode/rune-src` at the pinned
+rev (may be gone; clone at the pin). Its `examples/background`,
+`examples/live-values` and `examples/settings` are the patterns this app uses.
 
 ## Verified state
 
-- `cargo test -p bionichat-core` → **38 passed, 0 failed, 0.28 s** (fast: the
-  test build has no Tauri).
-- `cargo build -p bionichat-core` clean.
-- `apps/desktop` `cargo build` clean; live window ran on `:0`.
-- `.git` is 2.3 MB; history rewritten twice (a 140 MB `dist/` blob, then a
-  600 MB `apps/desktop/target/`). `apps/desktop/target` is now ignored and
-  untracked — never commit build output.
-- Remote `main` == local `main`. Release `v0.1.0` assets are from the Tauri app.
+- `cargo test -p bionichat-core` → **43 passed, 0 failed, ~0.2 s**.
+- `cargo test -p bionichat` → **1 passed** (the ergonomics test, 5 scenes).
+- `cargo build -p bionichat` clean, one dead-code warning (`CallStatus::Failed`
+  is drawn but never produced until failures are real).
+- Headless: `--snap` and `--tree` work, 128 elements, first frame 7.78 ms
+  against a 16.67 ms budget.
+- The single-instance guard in Rune's app: two instances refuse to run, so a
+  headless run takes the same slot as a live window. Tests spawn scenes
+  sequentially for that reason.
+- Debug binary is **816 MB**. Release size is not measured yet.
 
-## The Rune app
+## The window, honestly
 
-Pinned fork: Rune `4918969f04dce020f63b34e024368a86e5e1857d` with 8
-`[patch.crates-io]` entries in the workspace `Cargo.toml`. Own workspace under
-`apps/desktop`. Source checkout for API reading: `/tmp/opencode/rune-src`
-(may be gone; re-clone at the pin).
+Real: the OpenCode theme (`rune-theme-opencode`), kit components (`rune-kit`),
+fonts (Inter + IBM Plex Mono, embedded), the title bar band, the sidebar with
+keyboard navigation, the status strip, the Overview board, and the empty
+Projects/Settings views.
 
-What exists (all fake data):
+Fake: **all data**. `State` in `main.rs` holds sample calls and servers. The
+hub is not started from the window, and nothing in the window calls the hub.
 
-1. Custom **title bar**: breadcrumb left, `− □ ✕` right, `.window_drag()` band.
-2. **Sidebar**: the real logo (4 SVG paths from `assets/logo/bionichat-master.svg`,
-   drawn with `Path::from_svg` + `Area` + `Shape`), `Overview`, `Projects`,
-   `Settings`, Settings pinned to the bottom.
-3. **Overview**: link strip, RUNNING card(s), RECENT activity with mono command
-   blocks, SERVERS rail.
-4. **Projects** and **Settings**: list rows on the same tokens.
+Deliberately absent: approvals UI, tunnel controls, scrolling into a 50-entry
+log (`virtual_rows`), packaging.
 
-Run it:
+## Next step — read this before writing code
 
-```sh
-cd apps/desktop
-cargo run                      # live window (needs DISPLAY=:0)
-cargo run -q -- --snap /tmp/opencode/x.png --scene busy --size 1280x720
-cargo run -q -- --tree /tmp/opencode/tree.json --scene idle   # element tree
-```
+`docs/specs/app-layer.md` is the plan. The short version:
 
-Scenes: `busy` (running + recent), `idle` (no running), `projects`, `settings`.
+1. Move app state out of the deleted shell into `bionichat-core` — settings is
+   done; server rows, dashboard, registry hydration (the 3→1 `core` fold) and
+   the supervisor remain.
+2. Then start the hub in the window: a tokio thread, an `EventSink` that queues
+   and calls `AppHandle::wake()`, `poll` draining the queue, and the hub started
+   **only when windowed** so `--snap` stays hermetic.
 
-### Rune traps already paid for
+Verified facts that decide that design:
 
-- `.scale(k)` scales about the **centre** and does not clip; anchor it with
-  `.origin(0.0, 0.0)` and clip on the parent, or the drawn subtree lands outside
-  a small container and looks empty.
-- A `row()` needs `.items_center()` (or `.center_y()`) for vertical centring.
-- Buttons need `.role("button") .label("…") .focusable(true)` for accessibility,
-  and `.no_window_drag()` if they sit inside a drag band.
-- Window actions are `on_press_tx(|s, tx| tx.minimize() / tx.toggle_maximized() /
-  tx.close_window())`.
-- Snapshot text comes from the real font stack; the mono face is used for
-  command/output blocks only.
+- `bionichat-core` builds as a normal path dependency of the Rune crate, even
+  though it belongs to the same workspace now.
+- `AppHandle::wake()` is documented for exactly this: a background thread that
+  queued work for `poll` to drain (`rune/src/app.rs`).
+- The hub emits three events: `approval-requested`, `tool-start`, `tool-activity`.
+- `Hub::new(registry_path, port, Some(sink))` returns `Arc<Hub>`; `serve()`
+  consumes the `Arc`.
+- The real registry at `~/.local/share/com.bionichat.app/registry.json` still
+  holds the **old three built-ins** (`fs`, `bash`, `skill`). The 3→1 fold exists
+  but lives inside the code that was deleted — re-implement it in core before
+  the window loads that file, or it will show ghosts.
+- Port 8787: a second instance must show the bind error, never retry-loop.
 
-## Next steps, in order
+## Traps that cost time
 
-1. **Wire the hub into Rune** — `bionichat-core` is Tauri-free for exactly this.
-   Implement `EventSink` for Rune (push events into state, wake the app), start
-   `Hub::new(registry_path, port, Some(sink))` at launch, replace the fake
-   `State` with a snapshot from `hub.*()` getters.
-2. **Projects view real** — folder list from the registry's file roots.
-3. **Settings real** — tunnel start/stop, `Revoke`, autostart, paths.
-4. **Approval prompt** — the hub emits `approval-requested`; the window has no
-   UI for it yet. Nothing can approve an Ask policy in Rune today.
-5. **Title bar controls** — rendered and wired, never clicked on the live window.
-   Click-test, then claim it.
-6. Release path for Rune (bundle, strip, CI) — not started.
-
-## Traps that cost time before
-
-- `pkill -f "…bionichat-desktop"` kills your own shell (the pattern is in the
-  shell's cmdline). Use `ps -eo pid=,comm= | awk '$2 ~ /^bionichat-desk/ …'`.
+- `target/debug/bionichat` was the **Tauri** binary for a while after
+  `src-tauri/` was deleted; it printed "bionichat is already running" and exited
+  0. Check the mtime before trusting a headless run.
+- Never `pkill -f bionichat`: the pattern matches your own shell. Use
+  `ps -eo pid=,comm= | awk '$2 ~ /^bionichat/'`.
+- A day-old CEF instance held port 8787. It is gone; check with
+  `ss -ltn | grep 8787` before blaming the new app.
+- `Sidebar` and other kit shell parts expect to sit in a `SplitView` pane: give
+  them an explicit width or they take the whole window.
+- `Card` is a **row**; its children stack in an inner column. It is dense at
+  ~124 pt tall — fine for one running call, wrong for a log of finished ones.
+- Vertical scrolling is `.scroll(ScrollSpec::default())`; every `grow()` column
+  between the bounded ancestor and the viewport needs `.min_h(0.0)`, or the
+  content grows and nothing scrolls.
+- `El` has `.padding(..)`, not `.p(..)`. `Button::size(..)` takes the legacy
+  `ButtonSize` enum.
 - GUI needs `DISPLAY=:0` and
-  `XAUTHORITY=/run/user/1000/selkies-session-tm5gmrs4/Xauthority`.
-- Do not run the Vite build and cargo at once in the Tauri app; touch
-  `src-tauri/build.rs` if the window is stale.
-- `src-tauri/tauri.conf.json` still lists `-p fs -p bash -p skill` in
-  `beforeBuildCommand`; the servers are one `core` server now.
-- Old hub tests keyed policies by server `fs`/`bash`/`skill`; they now use
-  `core`. Keep test server names in step with `registry::default_specs`.
+  `XAUTHORITY=$(ls -d /run/user/1000/selkies-session-*/Xauthority | head -1)`.
+- `cargo check` is not enough to believe a headless run: it never links the
+  binary. Build, then run.
 
-## Style rules the UI already follows
+## Style — where the values come from
 
-Ground `#161616` (grey-1100), panels `#1a1a1a` (layer-01), alpha hairlines
-`#ffffff14`, text `#e6e6e6` / muted `#a0a0a0` / faint `#6b6b6b`, radius 10 panels
-and 6 rows, UI text 13 px (medium 530), mono for commands. Taken from OpenCode
-Desktop's own theme, not invented.
+Nothing is invented. `rune_theme_opencode::kit(dark)` resolves `@opencode/ui`'s
+tokens out of `theme.json`, so the window matches OpenCode Desktop and follows
+it when the pin moves. Text is 13/16 (`ui_compact`) and 13/20 (`ui`), captions
+11, mono 12. `text-faint` (`#808080`) is the contrast floor at 4.58 : 1 — do not
+go fainter for anything read. Panels separate by 1.17 : 1, so they are told
+apart by position and spacing, not by edges.
