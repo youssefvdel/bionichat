@@ -4,6 +4,21 @@ Every user-visible change, newest first. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.3] - 2026-12-05
+
+### Added
+
+- A session can open a **web pane** beside its tool calls. The Web toggle in the
+  session header opens one tab at `https://chatgpt.com/` (the URL is remembered
+  per session) and draws it with the OpenCode Browser Engine through
+  `browser-pane` on a Rune `NativeSurface`. Web starts closed, so the layout is
+  the one that shipped until it is asked for.
+- The pane draws the engine's own lifecycle instead of a blank box: download
+  progress with a Dismiss that releases the card (the download keeps going), a
+  verifying card, the download size before it starts, and a failure with the
+  engine's reason and a Retry. The engine is fetched only when Web is first
+  opened; nothing of it runs at launch.
+
 ## [0.1.2] - 2026-12-05
 
 ### Added

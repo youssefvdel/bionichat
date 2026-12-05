@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 bionichat-core = { path = "../bionichat-core" }
+browser-pane = { git = "https://github.com/anomalyco/opencode-rune", rev = "ab8cc6e7eddd9bea3475988cf18906e357d3184a", features = ["engine"] }
 rune = { workspace = true }
 rune-kit = { workspace = true }
 rune-theme-opencode = { workspace = true }

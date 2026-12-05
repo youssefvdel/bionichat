@@ -246,6 +246,21 @@ pub struct Prefs {
     pub timeline_width: String,
     /// The colour theme's id. `opencode` is the app's own token set.
     pub theme: String,
+    /// Per-session web panes, by session id: whether the pane was open, and the
+    /// page it remembers. Absent in an older file, which reads as no panes.
+    pub web: std::collections::BTreeMap<String, WebPane>,
+}
+
+/// One session's web pane, as the window remembers it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebPane {
+    /// Whether the pane was open when the window last saved. A launch still
+    /// starts with it closed: no browser host exists before the user opens one.
+    #[serde(default)]
+    pub open: bool,
+    /// The page the pane shows when it is opened again.
+    #[serde(default)]
+    pub url: String,
 }
 
 impl Default for Prefs {
@@ -260,6 +275,7 @@ impl Default for Prefs {
             color_scheme: "system".to_string(),
             timeline_width: "wide".to_string(),
             theme: "opencode".to_string(),
+            web: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -379,6 +395,10 @@ struct Stored {
     timeline_width: Option<String>,
     #[serde(default)]
     theme: Option<String>,
+    /// Session id to its pane. `serde` skips unknown keys inside an entry, so a
+    /// newer build's file still loads here.
+    #[serde(default)]
+    web: std::collections::BTreeMap<String, WebPane>,
 }
 
 fn stored_version() -> u32 {
@@ -457,6 +477,7 @@ pub fn load(path: &Path) -> Prefs {
         prefs.timeline_width = width.to_string();
     }
     // The activities are what the session view draws, so they decide the label.
+    prefs.web = stored.web;
     prefs.relabel();
     prefs
 }
@@ -486,6 +507,7 @@ pub fn save(path: &Path, prefs: &Prefs) -> Result<(), String> {
         color_scheme: Some(prefs.color_scheme.clone()),
         timeline_width: Some(prefs.timeline_width.clone()),
         theme: Some(prefs.theme.clone()),
+        web: prefs.web.clone(),
     };
     let text = serde_json::to_string_pretty(&stored)
         .map_err(|error| format!("cannot write prefs: {error}"))?;

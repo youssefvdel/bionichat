@@ -169,6 +169,9 @@ impl State {
     /// The prefs a launch reads, and the sidebar state they name.
     pub(crate) fn adopt_prefs(&mut self, prefs: bionichat_core::Prefs) {
         self.sidebar_open = !prefs.sidebar_folded;
+        // The pages a session remembers, but never an open pane: a launch may
+        // not make a browser host before the user asks for one.
+        self.web.adopt(&prefs.web);
         self.prefs = prefs;
         self.apply_detail();
     }
@@ -278,6 +281,9 @@ pub(crate) struct State {
     /// How much of a session's work the timeline shows, and the two appearance
     /// switches. Loaded once at launch, written on every change.
     pub(crate) prefs: bionichat_core::Prefs,
+    /// The per-session web panes and the engine host behind them. Empty, with
+    /// no host, until the user opens Web.
+    pub(crate) web: crate::web::Web,
     /// The Settings page that is open. Kept while Settings is open, so a poll
     /// repaint never throws the reader back to the first page.
     pub(crate) page: Page,
@@ -320,6 +326,7 @@ impl Default for State {
             calls: Vec::new(),
             expanded: Vec::new(),
             prefs: bionichat_core::Prefs::default(),
+            web: crate::web::Web::default(),
             page: Page::default(),
             servers: Vec::new(),
             grants: Vec::new(),

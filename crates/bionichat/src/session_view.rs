@@ -82,31 +82,19 @@ fn partial_history(shown: u64, recorded: u64, k: &Kit) -> El {
         )
 }
 
-/// The selected session's calls, straight on the surface. There is no global
-/// Live feed: every call belongs to the session the user opened.
-///
-/// What is drawn is the timeline detail's business: a category set to `hidden`
-/// is not rendered at all, and the rest open per their own flag. The count in
-/// the header is the visit's, so a session whose calls are all hidden says so
-/// instead of reading as one that never recorded anything.
-pub(crate) fn session_view(s: &State, k: &Kit) -> El {
-    let Some(sid) = &s.focused else {
-        return placeholder("Select a session", "Its tool calls will appear here.", k, s.prefs.column());
-    };
-    let calls = s.visible_calls(sid);
-    let hidden = s
-        .calls
-        .iter()
-        .filter(|call| call.chat.as_deref() == Some(sid.as_str()))
-        .count()
-        .saturating_sub(calls.len());
-    // One lookup: the visit carries the count the activity ring may not fill.
-    let visit = s.visits.iter().find(|visit| visit.sid == *sid);
-    let recorded = visit.map_or(0, |v| v.calls);
-    let title = visit
-        .map(session_title)
-        .unwrap_or_else(|| sid.chars().take(6).collect());
-    let header_sid = sid.clone();
+/// The session's header row: its name and client, the visit's call count, the
+/// Web toggle, and the delete action. The toggle is the only way into the pane.
+fn session_header(
+    s: &State,
+    k: &Kit,
+    title: String,
+    visit: Option<&bionichat_core::ChatSession>,
+    recorded: u64,
+    sid: &str,
+) -> El {
+    let header_sid = sid.to_owned();
+    let web_sid = sid.to_owned();
+    let web_open = s.web.is_open(sid);
     let mut header = row()
         .key("session-header")
         .w_full()
@@ -135,16 +123,60 @@ pub(crate) fn session_view(s: &State, k: &Kit) -> El {
         };
         header = header.child(text(count).font(k.ty.ui).color(k.c.text_muted));
     }
-    let mut body = col().w_full().gap(8.0).child(
-        header.child(
+    header
+        // The one way into the web pane: opening it is the only action that
+        // makes a browser host, so Web off keeps the engine unstarted.
+        .child(
+            Button::new("Web")
+                .variant(if web_open {
+                    ButtonVariant::Contrast
+                } else {
+                    ButtonVariant::GhostMuted
+                })
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut State| crate::web::toggle(s, &web_sid))
+                .build(k),
+        )
+        .child(
             rune_kit::IconButton::new(&theme::icons::TRASH)
                 .variant(rune_kit::IconButtonVariant::Ghost)
                 .control_size(ControlSize::Regular)
                 .label("Delete session")
                 .on_press(move |s: &mut State| s.delete_confirm = Some(header_sid.clone()))
                 .build(k),
-        ),
-    );
+        )
+}
+
+/// The selected session's calls, straight on the surface. There is no global
+/// Live feed: every call belongs to the session the user opened.
+///
+/// What is drawn is the timeline detail's business: a category set to `hidden`
+/// is not rendered at all, and the rest open per their own flag. The count in
+/// the header is the visit's, so a session whose calls are all hidden says so
+/// instead of reading as one that never recorded anything. With Web open the
+/// same list keeps the left column and the page draws on the right.
+pub(crate) fn session_view(s: &State, k: &Kit) -> El {
+    let Some(sid) = &s.focused else {
+        return placeholder("Select a session", "Its tool calls will appear here.", k, s.prefs.column());
+    };
+    let calls = s.visible_calls(sid);
+    let hidden = s
+        .calls
+        .iter()
+        .filter(|call| call.chat.as_deref() == Some(sid.as_str()))
+        .count()
+        .saturating_sub(calls.len());
+    // One lookup: the visit carries the count the activity ring may not fill.
+    let visit = s.visits.iter().find(|visit| visit.sid == *sid);
+    let recorded = visit.map_or(0, |v| v.calls);
+    let title = visit
+        .map(session_title)
+        .unwrap_or_else(|| sid.chars().take(6).collect());
+    let web_open = s.web.is_open(sid);
+    let mut body = col()
+        .w_full()
+        .gap(8.0)
+        .child(session_header(s, k, title, visit, recorded, sid));
     let shown = calls.len() as u64;
     let stored = shown + hidden as u64;
     if shown == 0 && recorded == 0 {
@@ -184,15 +216,31 @@ pub(crate) fn session_view(s: &State, k: &Kit) -> El {
         }
     }
 
-    col().w_full().grow(1.0).min_h(0.0).padding(16.0).child(
-        col()
-            .key("session-scroll")
+    let calls = col()
+        .key("session-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(rune::ScrollSpec::default())
+        .child(body);
+    if web_open {
+        // Web is on: the calls keep their list on the left, the page draws in
+        // its own column on the right. The pane never makes a host here; the
+        // toggle is the only caller that does.
+        row()
+            .key("session-split")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .scroll(rune::ScrollSpec::default())
-            .child(body),
-    )
+            .padding(16.0)
+            .gap(12.0)
+            .child(col().grow(1.0).min_w(0.0).min_h(0.0).child(calls))
+            .child(crate::web::pane(s, sid, k))
+    } else {
+        // Web is off: this is exactly the layout that shipped, with no gap and
+        // no second column reserved for a pane nobody opened.
+        col().w_full().grow(1.0).min_h(0.0).padding(16.0).child(calls)
+    }
 }
 
 /// A quiet line where calls are: what the timeline detail left out, so the list

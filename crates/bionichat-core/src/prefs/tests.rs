@@ -125,6 +125,31 @@ fn roundtrip_keeps_every_setting() {
 }
 
 #[test]
+fn a_session_web_url_survives_a_restart() {
+    let path = scratch("web");
+    let mut prefs = Prefs::default();
+    assert!(prefs.web.is_empty(), "no session has a web pane by default");
+    prefs.web.insert(
+        "sid-web".into(),
+        WebPane {
+            open: true,
+            url: "https://chatgpt.com/".into(),
+        },
+    );
+    save(&path, &prefs).expect("save");
+    let loaded = load(&path);
+    assert_eq!(
+        loaded.web.get("sid-web").map(|pane| pane.url.as_str()),
+        Some("https://chatgpt.com/"),
+        "the page a session last showed is remembered"
+    );
+    assert_eq!(loaded.web.len(), 1);
+    // A file written before the field existed carries no panes and still loads.
+    std::fs::write(&path, r#"{"reduce_motion":true}"#).expect("write");
+    assert!(load(&path).web.is_empty());
+}
+
+#[test]
 fn the_saved_file_is_the_shape_the_plan_documents() {
     let path = scratch("shape");
     save(&path, &Prefs::default()).expect("save");

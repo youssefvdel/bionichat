@@ -22,6 +22,7 @@ mod session_view;
 mod settings;
 mod sidebar;
 mod state;
+mod web;
 mod window;
 mod window_shape;
 
@@ -320,6 +321,11 @@ fn main() {
         scenes: state::scenes(),
         fonts: theme::FONTS,
         families: theme::FAMILIES,
+        // The web pane's host is made on the Web toggle's first press; this
+        // only hands the frame loop its wake and drain, so no engine exists at
+        // launch.
+        setup: Some(web::setup),
+        poll: Some(web::poll),
         ..AppSpec::new("bionichat", (1280.0, 720.0), opening, window::view)
     })
     // A frameless window: the band above is the app's own, so no OS frame and
