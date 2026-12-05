@@ -43,7 +43,7 @@ done
 [[ -n "$version" ]] || die "no version in [workspace.package]"
 
 # The PC builds what GitHub has, not what this working tree has.
-[[ -z "$(git -C "$ROOT" status --porcelain)" ]] || die "working tree is dirty; commit or stash first"
+[[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]] || die "tracked files are dirty; commit or stash first (untracked artifacts are ignored)"
 git -C "$ROOT" push origin main
 say "pushed $version"
 
