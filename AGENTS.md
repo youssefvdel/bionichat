@@ -81,8 +81,12 @@ refuse it.
 ## Rules for working here
 
 1. `git pull` on the PC before building; it is a checkout, not a copy.
-2. One writer per tree. A running `bionichat.exe` cannot be rebuilt — stop it
-   first (`taskkill /F /IM bionichat.exe`).
+2. One writer per tree. A running `bionichat.exe` cannot be rebuilt, and a
+   blind kill drops a chat mid-call. Use `scripts/deploy.sh`: it pushes, pulls
+   on the PC, builds, checks the exe's `--version`, waits for 45 s of quiet in
+   the activity log, swaps, and reports only after `/healthz` answers 200.
+   Announce the swap in `handoff/outbox/` first. The tunnel hostname never
+   changes, so the connector survives; only an in-flight call can be lost.
 3. Never run two instances: one hub owns the port and the tunnel.
 4. Verify through the tunnel with `bun scripts/probe.ts <url> [tool] [json]`.
    It completes OAuth + PKCE itself and prints the handshake and the tools.
