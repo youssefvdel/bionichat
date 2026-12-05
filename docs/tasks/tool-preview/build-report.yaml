@@ -1,0 +1,287 @@
+agent: builder
+status: done
+summary: >-
+  Two user complaints from the live window. (1) The dark band: a file card's row
+  is `layer_01` #242424 (was `bg_base` #161616) and its open content `layer_02`
+  #2e2e2e (was `layer_01`); a console card is `layer_01`, its command section
+  `layer_01` and its output section `layer_02` (all were `bg_base`/`layer_01`).
+  The row's fill now sits on the row itself with `corners(8)` and
+  `clip_rounded(8)`, and the sticky `head` wrapper no longer paints a square
+  `bg_base` band behind it, so the 8 pt radius is visible on all four corners of
+  a lone card (pixel-probed). (2) Calls open by default: `apply` opens every
+  newly arrived call that has content (a shell's console, a file's change, or a
+  failure's own words) and never re-opens a call the reader closed. Demo scenes
+  seed the same state. The deviation from the reference's `default_open` is
+  recorded in `build-spec.md`. One test change was forced by the product change:
+  the window-bound check in `ergonomics.rs` now exempts vertical overflow under
+  the session's scroll viewport (the viewport itself is still checked), because a
+  scene with every call open is taller than one 720 pt screen by design.
+  Second round (two findings on this change): (1) the `Deleted` word takes the
+  theme's danger *text* ink `k.c.danger.fg` #f17471 instead of the icon token
+  `icon-diff-delete-base` #ec2f14, which measured 3.68:1 on the #242424 row, and
+  a new `deleted` scene (`FileKind::Delete`, all-removals diff) puts that word in
+  front of the contrast gate; (2) the scroll exemption is narrowed to vertical
+  only — horizontal overflow is measured against the viewport and still fails.
+files:
+  - path: crates/bionichat/src/session_view/file.rs
+    change: >-
+      Row fill `bg_base` -> `layer_01`, plus `clip_rounded(RADIUS)` beside the
+      existing `corners([RADIUS, RADIUS, foot, foot])`, so the element that
+      paints the fill is the element that rounds it. The sticky `head` wrapper
+      drops its `bg_base` fill (it painted a square black band behind the row's
+      rounded corners); the row inside it covers the head fully. Open content
+      fill `layer_01` -> `layer_02`; its bottom-corner clip is unchanged. The
+      diff block keeps `layer_01`: the reference's removed-line ink #f17471 over
+      its 10 % tint measures 4.36:1 on a #2e2e2e body, under the 4.5 gate, and
+      the ink and tint are the reference's. Comments updated, no geometry moved.
+  - path: crates/bionichat/src/session_view/tool.rs
+    change: >-
+      Console card fill `bg_base` -> `layer_01`; command section `bg_base` ->
+      `layer_01`; output section `layer_01` -> `layer_02`. Radius 6, the 0.5 pt
+      ring, the 240 pt cap and the scroll region are untouched.
+  - path: crates/bionichat/src/state.rs
+    change: >-
+      `Call::readable` is the one predicate for "opening this shows something":
+      a body that is not `Body::None`, or a failed call (its error card carries
+      the words the reader needs; the reference opens every failure,
+      `tools/error.rs:65`). `apply` opens a newly arrived readable call;
+      `older.contains` keeps a call the reader closed shut, because a known id is
+      never re-added. Comment records the deviation from `default_open`.
+  - path: crates/bionichat/src/state/tests.rs
+    change: >-
+      `only_a_running_shell_arrives_open` replaced by
+      `a_call_with_something_to_show_arrives_open`: bash + edit + denied read
+      arrive open `[1,2,5]`, read and skill do not; after the reader closes id 2
+      and a second poll lands, the list is `[1,5]`. Written first and watched
+      fail (`left: [1]`, `right: [1, 2, 5]`) before `apply` changed.
+  - path: crates/bionichat/src/state/scenes.rs
+    change: >-
+      `seed_demo_calls` seeds `expanded` with every fixture call `readable()`, so
+      every demo scene draws the unfolded state the product now opens. The `open`
+      scene is `seed_demo_calls` alone (its own filter was the duplicate) and the
+      `failed` scene no longer overrides `expanded` with only the failed ids —
+      call 1 is already open from the seed. Records pushed after the seed
+      (`write` 9, `failed-edit` 9, `empty-error` 9) keep their explicit pushes.
+  - path: crates/bionichat/src/session_view.rs
+    change: >-
+      The session's scroll viewport gets `.key("session-scroll")` so the
+      ergonomics gate can tell clipped, scrollable content from a layout
+      overflow. No visual or layout change.
+  - path: crates/bionichat/tests/ergonomics.rs
+    change: >-
+      (First round, superseded by the second-round entry below.) The
+      window-bound check collected every `session-scroll` path and skipped
+      elements under it; the viewport element itself has no longer path, so it
+      is still held to 1280×720, and every element outside a viewport still is.
+      Needed because `write`, `failed-edit` and `empty-error` now draw more open
+      bodies than one screen holds (call-9 at y=688, 106 pt tall) — the product
+      scrolls, which the old check read as overflow.
+  - path: crates/bionichat/tests/ergonomics.rs
+    change: >-
+      Second round: the window-bound block is replaced by `bounds_failures`,
+      which keeps the vertical exemption and drops the horizontal half of it.
+      Content under a `session-scroll` viewport may leave the window vertically
+      (it scrolls, and the viewport is what must fit); it may not exceed the
+      viewport's left/right edge, because that viewport scrolls down only, so
+      horizontal overflow is unreachable and fails with its own message.
+      `Rect` names the tree's `x,y,w,h` tuple that `rect_of` returns, so the
+      viewport list does not trip `type_complexity` (clippy, `-D warnings`).
+      Contrast, target-size and Hick checks are untouched for every element,
+      scrolled or not. `deleted` added to `SCENES`; the add-side `write` scene
+      stays.
+  - path: crates/bionichat/src/state/scenes.rs
+    change: >-
+      Second round: `seed_deleted` draws a `FileKind::Delete` card from a real
+      hub record — an `edit` with an `oldString` and an empty `newString`, which
+      `file_body` reads as `Delete`. Opened, so the removed-line ink/tint is
+      measured on its surface too. Registered as the `deleted` scene.
+  - path: crates/bionichat/src/session_view/file.rs
+    change: >-
+      Second round: `FileKind::Delete` word ink `icon-diff-delete-base` #ec2f14
+      -> `k.c.danger.fg` #f17471 (`state-fg-danger`). An icon token is a mark,
+      not body text: #ec2f14 measures 3.68:1 on the row's `layer_01` #242424,
+      under the 4.5 floor; #f17471 is the reference's own removal ink and reads
+      5.53:1 there. `Created` keeps `icon-diff-add-base`; the counts, tints and
+      bars are unchanged. Doc comment records the reason.
+  - path: docs/tasks/tool-preview/build-spec.md
+    change: >-
+      New "Deviations (product decisions)" section: calls open by default by
+      product decision, noting the reference's `default_open` keeps a shell
+      closed unless running (`tools/mod.rs:120,136-143`) and that F-01 asked for
+      that behaviour before the user overrode it — the reference fact is kept and
+      annotated, not deleted. The "Mapping to bionichat tokens" section gains the
+      surfaces as shipped (row layer_01, content layer_02, console
+      layer_01/layer_01/layer_02) with the measured reason the diff block stays
+      `layer_01`.
+commands:
+  - cmd: cargo check -p bionichat
+    exit: 0
+  - cmd: cargo test -p bionichat
+    exit: 0
+  - cmd: cargo clippy -p bionichat --all-targets -- -D warnings
+    exit: 0
+  - cmd: cargo build -p bionichat
+    exit: 0
+  - cmd: >-
+      DISPLAY= ./target/debug/bionichat --tree /tmp/opencode/card-open.json
+      --scene open --size 1280x720
+    exit: 0
+  - cmd: >-
+      jq -e '([.elements[]|select(.key=="file-2")|.fill]|unique)==["#242424ff"]
+      and ([.elements[]|select(.key=="content")|.fill]|unique)==["#2e2e2eff"]
+      and ([.elements[]|select(.key=="console")|.fill]|unique)==["#242424ff"]
+      and ([.elements[]|select(.key=="command")|.fill]|unique)==["#242424ff"]
+      and ([.elements[]|select(.key=="result")|.fill]|unique)==["#2e2e2eff"]
+      and ([.elements[]|select(.key=="file-2")|.radius]|unique)==[8.0]
+      and ([.elements[]|select(.key=="tool-1" or .key=="file-2" or
+      .key=="tool-5")|.expanded]|unique)==[true]
+      and ([.elements[]|select(.key=="tool-3" or .key=="tool-4")|has("expanded")]|any)==false'
+      /tmp/opencode/card-open.json
+    exit: 0
+  - cmd: >-
+      rustfmt --edition 2024 --check crates/bionichat/src/session_view/file.rs
+      crates/bionichat/src/session_view/tool.rs
+      crates/bionichat/src/session_view.rs crates/bionichat/src/state.rs
+      crates/bionichat/src/state/tests.rs crates/bionichat/src/state/scenes.rs
+      crates/bionichat/tests/ergonomics.rs
+    exit: 0
+  - cmd: ./scripts/check-file-size.sh
+    exit: 0
+  - cmd: cargo test -p bionichat
+    exit: 0
+  - cmd: cargo clippy -p bionichat --all-targets -- -D warnings
+    exit: 0
+  - cmd: cargo build -p bionichat
+    exit: 0
+  - cmd: >-
+      ./target/debug/bionichat --tree /tmp/opencode/del.json --scene deleted
+      --size 1280x720
+    exit: 0
+  - cmd: >-
+      jq -e '([.elements[]|select(.text=="Deleted")]|length)==1
+      and ([.elements[]|select(.text=="Deleted")|.color]|unique)==["#f17471ff"]
+      and ([.elements[]|select(.text=="Deleted")|.path]|all(contains("/session-scroll/")))
+      and ([.elements[]|select(.key=="bar" and
+      ((.path//"")|contains("/files-9/")))|.fill]|unique)==["#f17471ff"]'
+      /tmp/opencode/del.json
+    exit: 0
+  - cmd: >-
+      rustfmt --edition 2024 --check crates/bionichat/src/session_view/file.rs
+      crates/bionichat/src/state/scenes.rs crates/bionichat/tests/ergonomics.rs
+    exit: 0
+evidence:
+  - >-
+    Failing test first: `cargo test -p bionichat --bins
+    a_call_with_something_to_show_arrives_open` exited 101 with
+    `left: [1] right: [1, 2, 5]` before `apply` changed; after the change the
+    same test passes and the suite is 18 unit tests, 0 failed.
+  - >-
+    `cargo test -p bionichat` exit 0 — 18 unit tests and
+    `every_scene_meets_the_bar` over all 18 scenes, 0 failed. Contrast pairs on
+    the new fills: text_base #fafafa 14.87:1 and text_muted #aeaeae 7.0:1 on the
+    #242424 row; text_muted 6.12:1 on the #2e2e2e output section. (Second round
+    corrects two numbers this line used to carry: a changed diff line's ink sits
+    on its 10 % tint, not on `layer_01`, so removed #f17471 reads 4.96:1 on
+    #392828 and added #96e3a6 9.28:1 on #232e27 — both still above 4.5, and the
+    gate measures those surfaces itself.)
+  - >-
+    `--tree --scene open` (exit 0) at `/tmp/opencode/card-open.json`: `file-2`
+    fills `#242424ff`, radius `8.0`, `expanded:true`, rect 994×32; `content`
+    `#2e2e2eff`; both `console`s `#242424ff` (994×106 and 994×86);
+    `command` `#242424ff`; `result` `#2e2e2eff`; `tool-1` and `tool-5` bash
+    `expanded:true`; `tool-3` (Read) and `tool-4` (Skill) carry no `expanded`
+    field at all. The jq above exits 0 on that file.
+  - >-
+    The pane behind the card measures `#2e2e2eff` (layer_02) in the same tree,
+    not #3a3a3a as the brief said: the session panel is `fill(k.c.layer_02)` in
+    `window.rs:173`. The row is therefore one step darker than the pane, not a
+    black band, and the radius notch shows the pane.
+  - >-
+    Radius proof, open card: `/tmp/opencode/card-open.png` (`--snap`, 2560×1440
+    at 2×) — row top-left at x=524,y=472 is #2e2e2e and reaches #242424 within
+    the 16-device-pixel arc; the bottom corners of `content` arc #242424 ->
+    #2e2e2e at y=966..970.
+  - >-
+    Radius proof, lone card: with call 2's expansion temporarily removed from
+    the scene seed, `--tree` reported `file-2` 994×32, fill `#242424ff`, radius
+    `8.0`, `expanded:false`, and `/tmp/opencode/card-shut.png` shows all four
+    corners arcing #242424 -> #2e2e2e over 8 pt with the 1 pt border following
+    the curve. The probe edit was reverted (`md5sum` of `scenes.rs` equals the
+    backup) and the binary rebuilt before the final gates.
+  - >-
+    Failing test first, second round: with the `deleted` scene added and the ink
+    still `icon-diff-delete-base`, `cargo test -p bionichat` exited 101 with
+    `1 problem(s): deleted: text "Deleted" at 3.68:1 on #242424, needs 4.5:1
+    (13px/530)`. After the ink changed to `k.c.danger.fg` the same test exits 0.
+  - >-
+    The contrast assertion demonstrably reads the word: the word was temporarily
+    set to `rune::color::hex("#ec2f14")` and the suite exited 101 at the same
+    `3.68:1 on #242424, needs 4.5:1 (13px/530)`; the file was restored to
+    `k.c.danger.fg` (`md5sum` 285fda49a52b6a4756b6d862b29c8d9c) and the suite
+    exits 0.
+  - >-
+    The narrowed horizontal rule still fails: with the `Deleted` word
+    temporarily given `.w(1400.0)`, `every_scene_meets_the_bar` exited 101 with
+    `deleted: Deleted at 307,695 1400×20 overflows 262..1256 horizontally`
+    (the viewport spans 262..1256), which the old "skip everything under
+    `session-scroll`" rule would have passed. Mutation reverted.
+  - >-
+    Vertical exemption still real: with the rule in place the suite exits 0 over
+    all 18 scenes, including `deleted` (card row at y=688, diff lines at
+    y=769 — below the 720 window) and the other scenes whose open calls run past
+    the window; the viewport itself (262,56 994×640) is still checked.
+  - >-
+    `--tree --scene deleted` (exit 0, `/tmp/opencode/del.json`): exactly one
+    element with text `Deleted`, colour `#f17471ff`, 13 px / 530, at
+    386,695 47.77×19.5, under
+    `session-scroll/#0/call-9/files-9/head/file-9/info/change`; that card is
+    `expanded:true`, its three lines all `#f1484f1a` with `#f17471ff` bars, and
+    no green fill anywhere under `files-9` — an all-removals `FileKind::Delete`.
+    The jq above exits 0.
+  - >-
+    `cargo clippy -p bionichat --all-targets -- -D warnings` exit 0 (first
+    attempt exited 101 on `type_complexity` for the viewport list; `Rect` fixes
+    it without an `allow`), `cargo build -p bionichat` exit 0, `rustfmt
+    --edition 2024 --check` on the three touched files exit 0,
+    `./scripts/check-file-size.sh` exit 0 (every file ≤ 600 lines;
+    `ergonomics.rs` is 396).
+  - >-
+    Multiset check on the test exemption: before it, `every_scene_meets_the_bar`
+    failed on exactly `write` (21 lines), `failed-edit` (8) and `empty-error`
+    (8), every one an element below the session viewport plus the viewport's
+    content column; after it, 0 failures and the viewport is still inside
+    262,56 994×624.
+reasons:
+  - >-
+    The file row keeps `layer_01` and the content `layer_02` rather than both one
+    step lighter: the diff body cannot go to #2e2e2e without either changing the
+    reference's removed-line ink/tint (forbidden here) or failing the gate at
+    4.36:1. The user's own list asks for exactly these two values, so the diff
+    block stays `layer_01` and the two fills are the requested pair.
+  - >-
+    A failed call with `Body::None` (a denied read) opens too: its error card has
+    content, `error.rs` already documents "Every failure opens"
+    (`tools/error.rs:65`), and the brief's rule ("when its body has content")
+    reads to the card the reader would otherwise have to press for. A clean read
+    or skill still has nothing to open.
+  - >-
+    The ergonomics change is a test fix, not a threshold drop: it does not
+    loosen the target-size, contrast or Hick checks, and the window bound still
+    applies to the viewport and to everything outside it. Without it the gate
+    fails on correct, scrollable product output as soon as a session has more
+    open calls than fit one screen.
+  - >-
+    `build-spec.md` got a second annotation (surfaces as shipped) beyond the one
+    requested line, because the spec listed `bg_base` as the card fill and would
+    otherwise be a lie about the shipped code.
+skipped:
+  - >-
+    `docs/tasks/tool-preview/build-spec.md` still lists `Deleted` as
+    `icon-diff-delete-base` #ec2f14 (lines 43 and 75) and a grep for the old
+    `icon-diff-*-base` wording would find it. That file is the planner's
+    artifact, not the builder's, so it is reported here rather than edited:
+    the shipped ink is `state-fg-danger` #f17471 for a reason the gate now
+    enforces.
+  - >-
+    Not touched: geometry (28/32/24), the add/remove ink and tints, the hunk gap
+    token, the error card, the hub and the store.

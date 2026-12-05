@@ -1,0 +1,106 @@
+task: settings-tab
+owner: orchestrator
+status: approved
+goal: "Bionichat's Settings becomes a two-pane screen with five pages, copying OpenCode's settings tab, and every setting it shows changes real behaviour."
+why: "The pane today shows one card (link, port, sessions). OpenCode's tab is the reference for how this app should be configured, and the tool-verbosity control is the setting the user asked for by name."
+users:
+  - "Youssef, running Bionichat on Linux and Windows"
+in_scope:
+  - "Left nav with five pages: Timeline, Appearance, Servers, Connection, About."
+  - "Timeline: the five-stop detail preset, per-category placement and expand for the categories Bionichat renders, wrap code blocks."
+  - "Appearance: reduce motion, sidebar starts folded."
+  - "Servers: the registry's servers, their transport, and each tool's allow/ask/block policy."
+  - "Connection: today's public link card and hidden sessions."
+  - "About: name, version, build target, links."
+  - "Persistence to prefs.json in the state dir; defaults keep today's look (every call open)."
+out_of_scope:
+  - "Providers, Models, Worktrees, Extensions, Notifications, Experimental, Projects pages."
+  - "Adding or removing MCP servers from the UI (registry.json stays the source)."
+  - "Theme, fonts, language, zoom, tabs: Bionichat has one theme and no tab strip."
+  - "Any change to the hub, the tunnel, or the MCP protocol."
+requirements:
+  - id: REQ-01
+    text: "Settings renders a nav rail (icon + label, 5 pages) beside a page column; the chosen page stays while Settings is open and the view re-renders."
+    acceptance: [ACC-01]
+  - id: REQ-02
+    text: "Timeline page shows the five presets (Everything, Detailed, Compact, Quiet, Messages only), the active preset's description, and Advanced rows for Shell, Edits and Other tools with placement separate/grouped/hidden and an expand switch for shell and edits; plus Wrap code blocks."
+    acceptance: [ACC-02, ACC-07]
+  - id: REQ-03
+    text: "Appearance page shows Reduce motion and Sidebar starts folded, both wired to real behaviour."
+    acceptance: [ACC-03, ACC-08]
+  - id: REQ-04
+    text: "Servers page lists every registry server (name, namespace, transport, builtin) and each known tool's policy as allow/block, through the existing policy API. Ask is not offered: no approval surface exists in the window, so an ask could only time out. A stored decision must survive the next launch."
+    acceptance: [ACC-04]
+  - id: REQ-05
+    text: "Connection page keeps the public link card (address, port, sessions, Copy link) and the hidden-sessions card."
+    acceptance: [ACC-05]
+  - id: REQ-06
+    text: "About page shows the app name, version, build target and the repository link; it never invents a licence or a version."
+    acceptance: [ACC-06]
+  - id: REQ-07
+    text: "Prefs persist to prefs.json in the state dir, load at startup, and survive a restart; a missing or corrupt file falls back to defaults without failing the window."
+    acceptance: [ACC-09]
+  - id: REQ-08
+    text: "The session view honours the timeline detail: hidden categories are not rendered, grouped categories render folded, separate categories render per their expand flag. Default equals today's behaviour (all calls open)."
+    acceptance: [ACC-10]
+  - id: REQ-09
+    text: "Visual parity with the reference: list card layer-01, px 20, radius 8, 0.5 border rule; row py 20, gap 16, title 13/530 lh 16, description 13/440 lh 20 muted, control at the end; nav item 28 tall, gap 4 in a group, 16 between groups; section label 13/530 then 16 to its list."
+    acceptance: [ACC-11]
+  - id: REQ-10
+    text: "Every new page passes the ergonomics gate: text contrast >= 4.5, no horizontal overflow, no target under 24 pt."
+    acceptance: [ACC-12]
+acceptance:
+  - id: ACC-01
+    check: "cargo test -p bionichat + --tree on scene settings-timeline"
+    evidence: "nav rail present, 5 items, page column beside it"
+  - id: ACC-02
+    check: "jq on the settings-timeline tree"
+    evidence: "5 preset stops, 3 advanced rows, wrap row"
+  - id: ACC-03
+    check: "jq on the settings-appearance tree"
+    evidence: "two switch rows"
+  - id: ACC-04
+    check: "jq on the settings-servers tree"
+    evidence: "server row named core, policy control per tool"
+  - id: ACC-05
+    check: "jq on the settings-connection tree"
+    evidence: "address/port/sessions rows, Copy link"
+  - id: ACC-06
+    check: "jq on the settings-about tree"
+    evidence: "version string equals CARGO_PKG_VERSION"
+  - id: ACC-07
+    check: "pick a preset, dump tree, read prefs.json"
+    evidence: "prefs.json detail id matches the picked preset"
+  - id: ACC-08
+    check: "toggle reduce motion, restart, dump tree"
+    evidence: "prefs.json reduce_motion true after restart"
+  - id: ACC-09
+    check: "bionichat-core unit tests for Prefs load/save + corrupt file"
+    evidence: "tests pass, defaults on corrupt"
+  - id: ACC-10
+    check: "set detail to messages-only, dump the session scene"
+    evidence: "no console card and no file card in the tree"
+  - id: ACC-11
+    check: "jq rect/style values against the table in plan.md"
+    evidence: "row padding 20, card radius 8, title 13/530"
+  - id: ACC-12
+    check: "cargo test -p bionichat (ergonomics gate, all scenes)"
+    evidence: "every scene meets the bar"
+constraints:
+  - "Rune only. No new crate. No Tauri, React, Vite or JS."
+  - "Prefs live in the state dir next to sessions.json; the hub and the tunnel are untouched."
+  - "Registry.json stays the only place servers are defined."
+open_questions: []
+risks:
+  - id: RISK-01
+    risk: "Preset semantics leak into the session view and break the current open-by-default behaviour"
+    owner: builder
+    check: "ACC-10 plus a scene asserting default detail renders every call open"
+  - id: RISK-02
+    risk: "Settings pane was sized to one column; the two-pane layout can overflow the window"
+    owner: builder
+    check: "ACC-12 horizontal-overflow rule"
+  - id: RISK-03
+    risk: "A prefs file written by a newer build fails to parse and blanks the app"
+    owner: builder
+    check: "ACC-09 corrupt-file test"

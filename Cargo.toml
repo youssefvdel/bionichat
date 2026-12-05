@@ -11,18 +11,30 @@ members = [
     "vendor/opentunnel",
 ]
 
+# The product version lives here and only here. Every crate inherits it:
+# `version.workspace = true`. A release bumps this line.
+[workspace.package]
+version = "0.1.1"
+
 # Rune is pre-release: one rev, pinned here, bumped deliberately. `dev` is
 # never rewritten, so every crate below resolves against the same commit.
+[workspace.lints.clippy]
+too_many_lines = "deny"
+too_many_arguments = "deny"
+type_complexity = "deny"
+
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "4918969f04dce020f63b34e024368a86e5e1857d" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4918969f04dce020f63b34e024368a86e5e1857d" }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "4918969f04dce020f63b34e024368a86e5e1857d" }
 
+http = "1"
 rmcp = { version = "=3.11.0", features = [
     "client",
     "server",
     "transport-child-process",
     "transport-io",
+    "transport-streamable-http-client-reqwest",
     "which-command",
 ] }
 serde = { version = "1", features = ["derive"] }

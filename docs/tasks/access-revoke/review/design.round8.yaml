@@ -1,0 +1,429 @@
+reviewer: design
+round: 8
+scope: >
+  Confirm round. docs/tasks/access-revoke/{plan.md,contract.yaml}, docs/tasks/access-revoke/probe.md,
+  docs/tasks/security-posture/plan.md, judged against design.round7's open set. v1 = rotate the
+  credential only; the tunnel Stop is P1 (probe.md).
+md5:
+  expected:
+    plan: b686e14ab834fbcb183cb60abfcee929
+    contract: f395450030e48e568e03d76d5530e224
+    security_posture: 6c7d60aac4c6f035f0580d73b6f5d3f7
+    probe: 131a40520d4550514c3e77383ba58690
+  observed:            # 2026-12-01T18:51:52Z
+    plan: b686e14ab834fbcb183cb60abfcee929
+    contract: f395450030e48e568e03d76d5530e224
+    security_posture: 6c7d60aac4c6f035f0580d73b6f5d3f7
+    probe: 131a40520d4550514c3e77383ba58690
+verdict: fail
+closed: [D7-01, D7-02, D7-03, D7-04, D7-06, D7-08, D5-01, D5-03, D2-05,
+         D2-01, D2-02, D2-03, D3-01, D3-02, D3-03, D3-04, D3-05, D5-09, D5-10, D5-11, D-03]
+open: [D7-05, D8-01, D7-07, D8-03, D7-09, D8-02, D8-04, D8-05,
+       D5-02, D5-07, D5-08, D2-06, D3-06, D-04, D7-10, D7-11]
+note_on_ids: >
+  Two Majors remain, one of them new (D8-01). Seven minors are carried unchanged; five are new
+  residues peeled off closures, which is progress, not regression. The three decrements that
+  matter: the logging guard no longer probes argv, the leak scan can now pass on a clean tree
+  (measured), and the Copy condition is finally stated — but the string it states is wrong.
+
+closures:
+  D7-01: >
+    Closed by deletion. `rg -n pgrep docs/tasks/access-revoke/plan.md` returns nothing; the guard
+    is now plan.md:186 — `[ -s "$STORE/requests.jsonl" ] || { echo "FAIL: no request log; start the
+    app with BIONICHAT_LOG_REQUESTS=1"; exit 1; }`. Nothing asserts a property of argv any more,
+    so the false negative and the self-match are both gone. The guard is weaker than the finding
+    asked for (a stale file passes), which is D2-06, not this.
+  D7-02: >
+    Closed and measured. plan.md:210-215 —
+    `leak() { local code=0; rg -lF -- "$1" "${@:2}" >/tmp/leak.txt || code=$?; [ "$code" -le 1 ]
+    || { echo "FAIL: rg error $code"; exit 1; }; if [ -s /tmp/leak.txt ]; then ... exit 1; fi; }`.
+    `|| code=$?` suspends errexit for the one command that legitimately exits 1, and the comment at
+    :208-209 now matches the code. Ran the block verbatim under `set -euo pipefail`: clean tree
+    prints `REACHED_CLEAN`, exit 0; the same block over a file holding the token prints
+    `FAIL: deadbeefcafe in: /tmp/opencode/r8/dirty/b.txt`, exit 1. It can pass and it can fail.
+  D7-03: >
+    Closed on the carrier that mattered. plan.md:106 adds the disk copy to the sink table —
+    "activity `arguments` and the derived title | `redact_secret(value, hub.token())` |
+    **`Hub::note`, `hub/activity.rs:100-113`** — before the entry is built, so the append, the
+    in-memory feed and every later `save_activity` rewrite (:73-97) carry the redacted value" — and
+    :111's "Not sinks" now lists only `tunnel.log`, tool **results** and job logs, each with the
+    REQ-06 limit. contract REQ-06:25 names the arguments carrier. The seam is verified: `note()` is
+    the sole `ActivityEntry {` construction site in core (`activity.rs:101`), so redacting there
+    reaches the append, the in-memory feed, the window sink and the JSONL. Three residues split out
+    rather than kept here: §8 (D7-09), the title call at `activity.rs:113` (D8-04), contract goal:4
+    (D8-05).
+  D7-04: >
+    Closed. security-posture P0:49-51 is now three items ending "3. Clear published images on
+    rotate." — the Stop is gone from "this change set" — and :53-55 is explicit: "**Not P0:**
+    \"Stop the tunnel\" is P1.1. `probe.md` measured it unbuildable as written — the helper's
+    `--revoke` collides with the app's own lock (exit 3) and the identity survived, so `ensure()`
+    would reuse the hostname." The two frozen plans now describe the same change set.
+  D7-06: >
+    Closed. plan.md:135-137 — "`append_activity`/`note` change to `-> Result<(), String>` (`\"no
+    store attached\"` = `Ok`). `reported = count` only on `Ok`; on `Err` the delta rides to the next
+    tick. That is what makes \"does not reset when the write fails\" testable." The watermark can no
+    longer advance without a landed append, and acceptance:37 has a state it can distinguish. The
+    round-7 sentence that drew the wrong conclusion ("nothing is silently under-reported for long")
+    is deleted.
+  D7-08: >
+    Closed. plan.md:197-202 — the press is announced, then "deadline=$((SECONDS + 60)); while
+    [ \"$(read_secret)\" = \"$SECRET\" ] && [ $SECONDS -lt \"$deadline\" ]; do sleep 0.5; done",
+    then `[ "$NEW" != "$SECRET" ] || { echo "FAIL: no rotation within 60 s (press New link)";
+    exit 1; }`. A slow press no longer fails a correct build and a late press can no longer pass
+    unobserved. An unattended run still fails by design, with the message that names the cause —
+    that is a gate, not a hazard. (The stronger fix, a one-shot rotate binary, is not taken; noted,
+    not required.)
+  D5-01: >
+    Closed. plan.md:150 — "| Dead-secret attempts | `none` or `N since 20:14`, **with the sentence
+    \"counts wrong secrets only — a holder of the current link looks like you\"** so `none` is never
+    read as proof |". That is the fixed line round 5 asked for, it sits under the row on the page,
+    and §6a:140's "in code and UI" is now true.
+  D5-03: >
+    Closed. The P1 list renumbers to 1 Stop, 2 approval prompt, 3 credential deny-list, and OPEN-1's
+    references now resolve to the right items: :59 "until P1.2 ships" is the approval prompt — the
+    end date for a blanket deny — and :72/:80 "Take it only together with P1.3" is the deny-list it
+    actually depends on. The round-5 defect (points at the tunnel Stop and at the event that makes
+    it moot) is gone.
+  D2-05: >
+    Closed on the rule. plan.md:92-99 now states both rules run at every sink and why the literal
+    one is encoding-proof ("a 64-hex secret is never percent- or JSON-escaped"), :108 adds `referer`
+    and `origin` to `SECRET_HEADERS`, and :117 tests the escaped and percent-encoded forms. The
+    journald half of the round-7 fix (a `journalctl` scan plus the sentence that stderr is a sink)
+    is absent — split out as D8-02 because the design now redacts the printed line at :105, so the
+    mechanism is right and only the check is missing.
+
+findings:
+  - id: D7-05
+    severity: Major
+    where: >
+      docs/tasks/access-revoke/plan.md §6a:123, :130-131, :134; §4:65-73; §8 tests:166
+      against contract REQ-07:27 and acceptance:37
+    problem: >
+      Half closed, and the half that closed is the cheap one. The owner is named — :130 "**Owner:**
+      `pub fn flush_wrong_secret(&self)` on `Hub`, the minute check inside it" — but the same
+      sentence ends "called from the app's existing poll tick **and from nothing else**", and that
+      tick is window-only. Measured: `rg 'spawn|thread::|task' crates/bionichat-core/src/app.rs`
+      returns nothing, and the one poll is `crates/bionichat/src/main.rs:124-133` (build `Polled`,
+      `handle.update`). The headless binary exists and does nothing else:
+      `crates/bionichat-core/src/main.rs` — "Run the hub with no window" — calls
+      `prepared.hub.serve()` and returns. So under `bionichat-core --port …` (and every service
+      run), wrong-secret hits increment `count` and no row is ever written, while REQ-07 promises
+      "one activity line per minute". The core test at §8:166 calls `flush_wrong_secret` directly,
+      so acceptance:37 goes green against a function production never calls — the test proves the
+      function, not the delivery. That is the one audit trail v1 has; it is silent in the mode a
+      server runs in. Second half, unchanged from round 7: :123 `since: Instant` and :134
+      `"<count - reported> requests with a dead secret since <HH:MM>"` — the row's timestamp is
+      specified, its source is not. A builder must either change the field or reconstruct a wall
+      clock from a monotonic one, and the plan says neither; §7:150's `N since 20:14` inherits it.
+    fix: >
+      Two lines. (1) §4 gains a row for `crates/bionichat-core/src/main.rs`: a `tokio` task spawned
+      beside `serve()` that loops `sleep(60s)` then `hub.flush_wrong_secret()`, so the headless
+      binary and the window both drive it; §6a:131 becomes "called from the core tick in
+      `main.rs`/`app.rs` and, for the window, from the poll tick — never from a handler". Then
+      acceptance:37 is a statement about the binary, not a private function. (2) :123 `since:
+      Instant` → `since: chrono::DateTime<Local>` and :134 renders `since.format("%H:%M")`;
+      clock precision is not the threat model here, the row is a display string.
+
+  - id: D8-01
+    severity: Major
+    where: >
+      docs/tasks/access-revoke/plan.md §7:148 against §9:189-191, contract R1:48 and
+      security-posture kill criterion :149
+    problem: >
+      New, and it lands on the one control that keeps the owner's clients alive. §7:148 specifies
+      "**Copy copies `https://<public_url>/s/<secret>/mcp`**" — but `public_url()` already carries
+      the scheme. Measured: `hub/sessions.rs`-adjacent test fixture `hub/tests/results.rs:251` sets
+      `set_public_url(Some("https://example.test"))`; production sets it from the provider at
+      `crates/bionichat-core/src/app.rs:148-150` and `crates/bionichat/src/main.rs:74-76`
+      (`info.public_url`), and `tunnel.rs:359` composes with it as
+      `format!("{public_url}/mcp")` — no scheme added. The existing Copy handler is the same
+      convention: `crates/bionichat/src/settings/connection.rs:39` `let copy = s.link.clone();`,
+      where `s.link` is the full `https://<host>.opentunnel.xyz` (rendered as the Address at :27).
+      So the specified button pastes `https://https://<host>/s/<secret>/mcp`, which resolves
+      nowhere. §9:189-191 gets it right in the same document — it scrapes `$PUB` with its scheme
+      and composes `"$PUB/s/$SECRET/mcp"` — so the plan contradicts itself and the builder will
+      follow §7, where the button lives. R1:48 ("Copy hands over the working URL") is the whole
+      mitigation for "arming breaks clients the user already connected", and
+      security-posture:149 makes it a kill criterion: "If arming cannot keep a working client
+      working with one Copy, stop and rethink the URL shape."
+    fix: >
+      §7:148 becomes: "Copy copies `format!(\"{}/s/{}/mcp\", public_url, secret)` — e.g.
+      `https://abc.opentunnel.xyz/s/<64 hex>/mcp`; `public_url` is the full origin, the same value
+      the Address row shows, so no scheme is added twice." Add the one assertion that catches it:
+      in `settings/link.rs`'s unit test, assert the copied string starts with exactly one `https://`
+      and parses with `url::Url` (or `http://`). Keep §9:191 as it is — it is already correct.
+
+  - id: D7-07
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §7:148 and §9:188-191
+    problem: >
+      The content half is fixed: §7 no longer says "disabled with \"no link\" when there is no
+      secret" — it states the target and the dead state ("when `public_url` is `None`, Copy is
+      disabled and the row reads \"no public link\" (the secret still exists for the local URL)").
+      What is left is the check, unchanged: :188 "# The URL a connector gets, built the way Copy
+      builds it." then :189 scrapes `https://[a-z0-9]+\.opentunnel\.xyz` out of `tunnel.log`. That
+      does not touch the button, and the comment claims it does — false evidence in the plan, which
+      is worse than a missing check. It also cannot see D8-01: the scrape is correct and the button
+      is wrong, so the gate goes green over a broken Copy.
+    fix: >
+      Either drop the comment and say plainly that the step composes the URL independently as a
+      liveness check of the tunnelled route, or (better, one line) read the same helper the button
+      calls — expose `link_url(public_url, secret) -> String` from the window crate and assert the
+      acceptance curls exactly its output. After D8-01 the two agree by construction.
+
+  - id: D8-03
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §7:148 vs §4:72, crates/bionichat/src/state.rs:429-439
+    problem: >
+      §7's state column reads "`Polled.secret` + `Polled.public_url`", and `Polled.public_url` does
+      not exist and is not added. Measured `crates/bionichat/src/state.rs:429-439`: `Polled` is
+      `entries, visits, projects, project_error, busy, link, servers`. The public URL is `link`
+      (`:435`, documented on `State.link` at :446 as "The public MCP endpoint, when the tunnel is
+      up"). §4:72 adds only `secret` and `wrong_secret` to `State`/`Polled`. As written there is no
+      field for the Copy disablement to read, so the v1.1 fix for D7-07 arrives with a state seam
+      that does not compile.
+    fix: >
+      §7:148 state column → `Polled.secret` + `Polled.link` (existing; set from
+      `hub.public_url()` in the poll that already builds `Polled` at
+      `crates/bionichat/src/main.rs:124-133`). §4:72 gains `link` to the fields "both appended to
+      the repaint stamp", so a tunnel that comes up after first paint repaints the card.
+
+  - id: D7-09
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §8:159-162 against §6:106
+    problem: >
+      Still not fixed, and now load-bearing: §6:106 puts the REQ-06 fix in `Hub::note`,
+      `hub/activity.rs:100-113` — the file where a live secret otherwise reaches a 0664 JSONL — and
+      §8's Changed list is still `hub/{mod,http,publish,request_log}.rs`. The one file that carries
+      the scrub is not on the checklist a builder diffs against. `hub/sessions.rs` is now correctly
+      absent (the title no longer needs its own seam if redaction happens before `call_title` — see
+      D8-04), so the entry to add is `hub/activity.rs`.
+    fix: >
+      §8:159 → `hub/{mod,http,publish,request_log,activity}.rs`, and §8's Tests gains the
+      round-7 assertion: a `tools/call` whose argument carries the secret leaves no occurrence in
+      `activity.jsonl`.
+
+  - id: D8-02
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §6:105 and §9:208-217
+    problem: >
+      The journal is a sink no check reads. The round-7 fix asked for two things and got neither:
+      a sentence in §6 that stderr → journald is a sink, and a scan. §6:105 does apply both rules to
+      "the printed initialize line | both | `hub/http.rs:125`", so the mechanism is right, but the
+      only leak scan in the acceptance is `leak "$SECRET" "$STORE"` (:216) — the state directory.
+      Under a systemd unit the printed line goes to the journal, and `rg -n 'journalctl|journal'
+      plan.md` returns nothing. A regression in `http.rs:125` (one `format!` edited later) leaks the
+      secret to a sink with no owner and no test.
+    fix: >
+      One line in §6 after :105: "stderr is a sink: under `bionichat-dev.service` the printed line
+      lands in journald, and the same two rules run before it is formatted." One line in §9 after
+      :217: `journalctl --user-unit 'bionichat*' --since "$(date -d '-10 min' '+%F %T')" | rg -F
+      "$SECRET"` must print nothing.
+
+  - id: D8-04
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §6:106 vs crates/bionichat-core/src/hub/activity.rs:101-113
+    problem: >
+      The mechanism named for the title does not reach the title call. §6:106 says redaction runs
+      "before the entry is built", which covers `entry.arguments` — but `note()` builds the entry at
+      :101 and *then* calls `Self::call_title(call.tool, call.arguments)` at :113 with the **raw**
+      map, and `count_call` stores that string (`sessions.rs:184-194`: `visit.title.get_or_insert(
+      title)`, then `save_sessions()`). A builder who redacts `entry.arguments` only ships a
+      redacted JSONL and a plaintext title in `sessions.json` — the exact split round 7's D7-03 was
+      about, one field over. §6:101's row claims "the derived title" is covered, so the plan says
+      something its own `where` does not deliver.
+    fix: >
+      §6:106 gains the clause: "redact `call.arguments` into a local map first and use that map for
+      both `entry.arguments` and `Self::call_title(call.tool, redacted)` at `activity.rs:113`". No
+      change to `sessions.rs`, no change to §8. Test 2 at :118 then covers the title where it is
+      actually stored, not only the returned string.
+
+  - id: D8-05
+    severity: Minor
+    where: docs/tasks/access-revoke/contract.yaml goal:4 against REQ-06:25
+    problem: >
+      The contract still overclaims against its own requirement. goal:4 — "the app never writes that
+      secret into its own logs or titles" — is unqualified, while REQ-06:25 states the limit in the
+      same file: "a tool *result* that contains the secret (the client ran `cat access.json`) is
+      stored verbatim in `activity.jsonl` and in background job logs". Round 7 asked for goal:4 to
+      be reworded to the sinks REQ-06 guarantees; it was not. A completion report quoting goal:4
+      claims a property the requirement it cites denies — and `acceptance:38`'s scan
+      (`rg -lF -- "$SECRET" ~/.local/share/bionichat/`) would fail on that documented limit if the
+      client ever ran `cat access.json` during the run.
+    fix: >
+      goal:4 → "… and the app never writes that secret into its own logs, titles or call arguments;
+      a tool *result* that carries it is stored verbatim (REQ-06's limit — rotation is the remedy)."
+      One sentence, same length, no longer refuted by REQ-06.
+
+  - id: D5-02
+    severity: Minor
+    where: docs/tasks/security-posture/plan.md OPEN-1:68-69
+    problem: >
+      Unchanged. "the remaining allowed defaults are `read`, `glob`, `grep` with **no path bound**" —
+      no `glob` and no `grep` tool exists in the tree (the built-in server advertises `read`,
+      `write`, `edit`; core adds `bash`, `skill`). Denying bash/write/edit leaves `read` and
+      `skill`, and the residual is priced wrong in the paragraph that decides OPEN-1.
+    fix: >
+      ":68-69 → \"the remaining allowed defaults are `read` (absolute paths bypass the fs root,
+      `tools/fs/src/lib.rs:47-49`) and `skill` (read-only playbooks), with no path bound\"."
+
+  - id: D5-07
+    severity: Minor
+    where: docs/tasks/security-posture/plan.md P1.3:98-99
+    problem: >
+      Unchanged: the deny-list OPEN-1 now points at is still a list of strings with no resolution
+      rule. "`~/.ssh`, `~/.env`, `~/.config/opencode`, the state dir" never says which path string is
+      matched, and `Fs::resolve` returns absolute paths unchanged — so `/home/youssefvdel/./.ssh/
+      id_ed25519`, a symlink into that directory, or a relative path that canonicalises there all
+      reach the file.
+    fix: >
+      "After `Fs::resolve`, canonicalise; deny when the real path is under `~/.ssh`, `~/.env`,
+      `~/.config/opencode` or the state dir; a path that fails to canonicalise is denied; the same
+      check covers `read`'s offset/limit path. Seam: `tools/fs/src/lib.rs:41-59`."
+
+  - id: D5-08
+    severity: Minor
+    where: docs/tasks/security-posture/plan.md P1.5:112
+    problem: >
+      Unchanged: "Dropped from the access change (contract REQ-09) because it cannot be half-built"
+      — the contract's last id is REQ-08 (`contract.yaml:28`). The pointer leads nowhere, so the
+      rationale for the cut cannot be checked against the artifact it cites.
+    fix: >
+      "Dropped from the access change (`access-revoke` plan §11 and §12's last paragraph, which
+      defer `tools/list` filtering here)."
+
+  - id: D2-06
+    severity: Minor
+    where: >
+      docs/tasks/access-revoke/plan.md §4:69, §9:186, :195 against
+      crates/bionichat-core/src/hub/mod.rs:344-364
+    problem: >
+      Unchanged, and D7-01's replacement guard inherits it. Measured `hub/mod.rs:344-364`: the
+      Router is built with the `/mcp` routes and wrapped once at :364
+      `.layer(axum::middleware::from_fn_with_state(self.clone(), capture))`, and `capture` (:376)
+      logs every request — so `.route("/healthz", …)` added inside `router()` is logged with its
+      headers, ~30 rows per tunnel start at 2 s intervals over 60 s (`tunnel.rs` READY_TIMEOUT /
+      POLL_INTERVAL, now a GET). No line in §4 excludes it and no line keeps it out of the
+      wrong-secret counter. That also weakens :186: `[ -s "$STORE/requests.jsonl" ]` is satisfied by
+      health rows alone, or by a file left from a previous run, so "the request log is on" can pass
+      while not one client request was captured — and the leak scan that follows proves nothing.
+    fix: >
+      Early return in `log_http` for `path == "/healthz"`, plus one line in §4: "`/healthz` is a
+      health probe: it is not logged and does not move the wrong-secret counter." Make :186 assert a
+      *client* row: count `wc -l < requests.jsonl` before and after `call "$BASE/s/$SECRET/mcp"` and
+      require it to rise.
+
+  - id: D3-06
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §3:55 and :60
+    problem: >
+      Unchanged. :55 states "Lock order: `access_store` → `token` → `images`; no site holds them in
+      reverse", while :60's `token_matches` — `let Some(expected) = guard.as_deref() else { return
+      self.public_url().is_none(); };` — holds the `token` guard (a `MutexGuard`, dropped at scope
+      end, not at last use) across a `public_url` take. `public_url` is absent from the stated
+      order, so the invariant cannot be checked against the sentence. Not a deadlock today; it is
+      the edge a future setter veto closes the cycle on, on the request path a leaked link hits.
+    fix: >
+      `let published = self.public_url().is_some();` before the `token` lock, then `else { return
+      !published; }`, and :55 becomes "Lock order, never reversed: `access_store` → `token` →
+      `images` → `public_url`; `rotate_secret` drops the `token` guard before `clear_images()`".
+
+  - id: D-04
+    severity: Minor
+    where: docs/tasks/security-posture/plan.md §1:28
+    problem: >
+      Unchanged. "**Blast radius = the machine.**" has no bounded variant, so the table row and
+      OPEN-1:68-73 answer the same question differently; the access plan's §12 never mentions it, so
+      a reader of that document alone cannot price a leak.
+    fix: >
+      ":28 → \"Blast radius today = the machine; with OPEN-1 + the deny-list = the filesystem.\" One
+      matching sentence in access plan §12."
+
+  - id: D7-10
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §9:216-217
+    problem: >
+      Unchanged asymmetry: `leak "$SECRET" "$STORE"` scans the whole state dir for the old secret,
+      `leak "$NEW" "$STORE/requests.jsonl"` scans one file for the new one. Every row written after
+      the rotation is where the new secret would appear, and `sessions.json` / `activity.jsonl` —
+      the two sinks D7-03/D8-04 are about — are not scanned for it. The narrowing is right in
+      intent (`access.json` holds `$NEW`) and wrong in method: it picks one file instead of
+      excluding that file.
+    fix: >
+      `leak "$NEW" "$STORE" --glob '!access.json'` — i.e. teach `leak()` to pass a glob through, so
+      both secrets get identical coverage and `access.json` is the only exemption.
+
+  - id: D7-11
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §5:79-81
+    problem: >
+      Unchanged and still unstated. `clear_images` runs after the swap on a different lock, so a
+      `tools/call` authorised under the old secret that returns after the clear publishes a **new**
+      image token that outlives the rotation. The old holder needs one in-flight call at the moment
+      of the press. §5 claims "Irreversible: the old value is never stored again" — true of the
+      credential, silent about the last picture, which is the one artefact the rotation is meant to
+      invalidate.
+    fix: >
+      Accept it in one clause in §5 ("a call already running when you press may still return one
+      picture") — or make it deterministic: clear once more at the end of the response path for any
+      call whose entry predates the rotation stamp, with the test "a tool call started before
+      `rotate_secret` and finished after publishes no image token".
+
+answers:
+  v1_now_true: >
+    The four sentences round 7 listed as undelivered: (1) contract goal:4 — still false for tool
+    results, D8-05 (Minor: REQ-06 carries the real rule). (2) plan §6a:132 "in code and UI" — now
+    true (D5-01 closed, §7:150). (3) security-posture P0 items 3 and 4 — now true (D7-04 closed;
+    the Stop moved to a "Not P0" paragraph with the probe as evidence). (4) plan §6a:128-129 "so
+    nothing is silently under-reported for long" — deleted, replaced by the Result rule (D7-06
+    closed). So three of four are delivered; the fourth is a wording residue, not a build defect.
+  acceptance_falsifiable: >
+    Yes, now. Measured: the logging guard no longer probes argv (D7-01 closed by deletion) and the
+    leak helper passes on a clean tree and fails on a dirty one under `set -euo pipefail` (D7-02,
+    ran both cases). The rotate step polls with a 60 s deadline and a message that names the cause
+    (D7-08). `/mcp → 404`, `/s/<right> → 200`, `healthz → 200`, `stat -c '%a' = 600` were already
+    falsifiable. Two checks are still weaker than they read: :186 passes on a stale file or on
+    health rows (D2-06), :188-191 says it tests Copy and does not (D7-07) — and that gap is load
+    bearing, because the string §7 specifies is broken (D8-01). Fix D8-01 and those two, and the
+    live gate is honest.
+  still_unbuildable: >
+    One sentence: §7:148's Copy string double-prefixes the scheme (D8-01) — measured against
+    `public_url`'s own convention (`app.rs:148-150`, `tunnel.rs:359`, `connection.rs:27,39`). One
+    seam: `Polled.public_url` does not exist (D8-03). One mechanism: the title call at
+    `activity.rs:113` uses the raw map (D8-04). One delivery: the counter's flush has no headless
+    driver (D7-05). Everything else in v1 is buildable as written.
+  still_unsafe: >
+    Nothing new is unsafe. The two security properties v1 claims are now correctly located: the
+    secret is scrubbed at `note()`, the one `ActivityEntry` constructor (verified), and the counter
+    is monotonic with a write-gated watermark. What remains is coverage, not design: the journal is
+    an unread sink (D8-02), the new secret is scanned in one file (D7-10), and the counter is silent
+    when the window is closed (D7-05) — that last one is why D7-05 blocks: the audit signal for
+    someone guessing the link is absent in the mode a server runs in.
+
+evidence:
+  - cmd: "md5sum docs/tasks/access-revoke/{plan.md,contract.yaml,probe.md} docs/tasks/security-posture/plan.md"
+    result: "b686e14ab834fbcb183cb60abfcee929 / f395450030e48e568e03d76d5530e224 / 131a40520d4550514c3e77383ba58690 / 6c7d60aac4c6f035f0580d73b6f5d3f7 — all four match the dispatch, exit 0"
+  - cmd: "rg -n 'pgrep|journalctl|journal' docs/tasks/access-revoke/plan.md"
+    result: "no match for pgrep (D7-01 closed by deletion); no match for journalctl/journal (D8-02 open)"
+  - cmd: "bash /tmp/opencode/r8/leak.sh  # plan.md:210-216 verbatim, set -euo pipefail, clean tree"
+    result: "REACHED_CLEAN, exit 0 — the good path now reaches the end of the helper"
+  - cmd: "bash /tmp/opencode/r8/leak2.sh  # same block, one file holds the token"
+    result: "FAIL: deadbeefcafe in: /tmp/opencode/r8/dirty/b.txt, exit 1 — the check can still fail"
+  - cmd: "rg -n 'spawn|thread::|task' crates/bionichat-core/src/app.rs; sed -n '124,133p' crates/bionichat/src/main.rs"
+    result: "app.rs: no match — no core tick exists; the only poll builds `Polled` and calls `handle.update` in the window thread"
+  - cmd: "sed -n '1,8p;34,39p' crates/bionichat-core/src/main.rs"
+    result: "\"Run the hub with no window: `bionichat-core --port 8787 --root DIR`\" … `prepared.hub.serve().await` and return — no flush driver on the headless path (D7-05)"
+  - cmd: "rg -n 'ActivityEntry *\\{' crates/ --glob '!target'"
+    result: "one construction site in core: activity.rs:101, inside note() — the redaction choke point §6:106 names is real"
+  - cmd: "sed -n '101,114p' crates/bionichat-core/src/hub/activity.rs; sed -n '184,194p' crates/bionichat-core/src/hub/sessions.rs"
+    result: "note() builds the entry at :101 then calls `Self::call_title(call.tool, call.arguments)` at :113 with the raw map; count_call stores it via `visit.title.get_or_insert(title)` and `save_sessions()` (D8-04)"
+  - cmd: "rg -n 'set_public_url' crates/; sed -n '105,120p' crates/bionichat-core/src/hub/publish.rs; sed -n '358,360p' crates/bionichat-core/src/tunnel.rs"
+    result: "set_public_url(Some(\"https://example.test\")) in tests, Some(url) from the provider in app.rs:149 and main.rs:74; wait_ready composes `format!(\"{public_url}/mcp\")` — public_url carries the scheme, so §7:148's `https://<public_url>/…` double-prefixes (D8-01)"
+  - cmd: "sed -n '27,40p' crates/bionichat/src/settings/connection.rs"
+    result: "`let address = match &s.link { Some(host) => … value(k, host.clone()) }` and `let copy = s.link.clone();` — the existing Copy handler copies the full origin, confirming the convention"
+  - cmd: "sed -n '/pub struct Polled/,/^}/p' crates/bionichat/src/state.rs"
+    result: "fields are entries, visits, projects, project_error, busy, link, servers — no public_url (D8-03)"
+  - cmd: "sed -n '344,366p' crates/bionichat-core/src/hub/mod.rs"
+    result: "the capture layer wraps every route at :364, after the router is built; a /healthz route added inside router() is logged (D2-06)"
+  - cmd: "sed -n '45,56p;87,113p' docs/tasks/security-posture/plan.md"
+    result: "P0 is now 1 arm/2 redact/3 clear images on rotate, then '**Not P0:** \"Stop the tunnel\" is P1.1 … collides with the app's own lock (exit 3) and the identity survived' — D7-04 closed"

@@ -1,0 +1,763 @@
+reviewer: sources
+round: 3
+verdict: fail
+audited_at: "2026-12-01T20:16+02:00"
+documents:
+  - docs/tasks/access-revoke/contract.yaml
+  - docs/tasks/access-revoke/plan.md
+  - docs/tasks/security-posture/plan.md
+
+# The documents were edited twice while this audit ran (19:59 -> 20:09 -> 20:12).
+# Everything below is against the revision on disk at 20:16, pinned by hash, so a
+# later reader can tell whether a fix landed after this read.
+revision:
+  hashes_md5:
+    contract.yaml: 7dc2704db9fe5886d56c34e1f2c6d509
+    plan.md: e06c22fc2abb00d341c7270958f92b50
+    security-posture/plan.md: 35ab4037d38c3029a1c7890ec5cd2d99
+  sizes: { plan.md: 307 lines, contract.yaml: 59, security-posture/plan.md: 153 }
+  note: |
+    Round 2's findings S2-02, S2-03, S2-04, S2-05, S2-07 are FIXED in this revision
+    and are closed below. S2-01 is fixed. S2-06 is carried. The scope cut (§11a),
+    §6, §6a and the security plan's P1.5 + OPEN-1 are new since round 2 and are
+    where most of this round's defects sit.
+
+method: |
+  Read sources.round2.yaml first, then every `file:line` in the current revision
+  re-opened with awk and quoted. Every claim about the machine re-measured this
+  session: the state dir, the opentunnel profile dir, the tunnel artifacts left in
+  /tmp/opencode/probe, DNS, TLS, and both gates.
+
+  Toolchain: rustc 1.99.1 / cargo 1.99.1, edition 2024. Probes ran in
+  /tmp/opencode/audit3 (gates log) and read-only commands elsewhere. No repository
+  file was edited. Four network reads only: three GETs and one TLS handshake on the
+  live tunnel, plus three dig queries and one TLS handshake on the probe host.
+
+  Severity rule, unchanged from round 2 so a disagreement is about the rule:
+    - a claim the registry, the crate source or this machine cannot verify = Blocker;
+    - a claim verified FALSE that changes what gets built = Blocker;
+    - a claim verified FALSE that only mis-cites a location = Major;
+    - noise in a cited command or a stale word, no effect on the conclusion = Minor.
+  One exception recorded out loud: F-2 is an *unverifiable* recorded measurement
+  whose unreachable half I re-confirmed independently, so it is a Major, not a
+  Blocker — the Blocker sits on the half the artifacts contradict (F-1).
+
+# ============================================================== findings
+findings:
+
+  - id: F-1
+    severity: Blocker
+    claim: |
+      plan §5: "The helper is killed, `--revoke` runs (DELETE + local identity
+      deleted), so a restart cannot revive the old host." (plan.md:117-118)
+      contract R4: "REQ-05 claims only what is provable (helper killed, identity
+      deleted, public URL cleared)". (contract.yaml:59)
+      contract REQ-05: "…then verifies the identity file is gone before it clears
+      the public URL and the images." (contract.yaml:23)
+    checked_with: |
+      ls -la --time-style=full-iso ~/.local/share/opentunnel/probe/
+      python3 json dump of that profile's tunnel.json (hostname/id only, secrets suppressed)
+      cat /tmp/opencode/probe/{out.txt,err.txt,http.log}; stat root/index.html
+      vendor/opentunnel/src/storage.rs:165-173 ; vendor/opentunnel/src/client.rs:186-194
+      vendor/opentunnel/src/client.rs:142-145,175-182 (ensure reuses existing.hostname)
+      curl -m 10 https://nd5vkrzt3tdc.opentunnel.xyz/   (20:08, read-only)
+    result: |
+      The artifacts of the recorded run are still on this box and they show the
+      identity was NEVER deleted.
+
+      The measurement's own files, all under /tmp/opencode/probe:
+        root/index.html   12 bytes, contents "hello-probe"          <- the 12-byte file
+        out.txt           https://nd5vkrzt3tdc.opentunnel.xyz       19:54:56
+        err.txt           "tunnel: serving 127.0.0.1:18787 as nd5vkrzt3tdc.opentunnel.xyz"
+        http.log          two requests, both 200:
+                            19:54:58  "GET / HTTP/1.1" 200
+                            19:55:07  "GET / HTTP/1.1" 200
+      So `--profile probe`, port 18787 and the 12-byte file are exactly as §5 says.
+
+      The identity that was supposed to be deleted:
+        drwx------  ~/.local/share/opentunnel/probe      created 19:52:29
+        -rw-------  tunnel.json   123 B   19:52:49   -> id = hostname = nd5vkrzt3tdc
+        -rw-------  token, private-key.pem, certificate.pem, chain.pem  all 19:52:49
+      No file in that directory has been touched since 19:52:49, i.e. since before
+      the tunnel even started. The revoke would have run at 19:55:07 or later.
+
+      That is not a silent detail, it is a contradiction, because the code deletes
+      the whole directory:
+        storage.rs:165-173  pub fn remove(&self, profile: &str) -> Result<()> {
+                                let dir = self.profile_dir(profile)?;
+                                match fs::remove_dir_all(&dir) { … } }
+        client.rs:186-194   if let Some(identity) = self.storage.load(profile)? {
+                                match self.api.remove(…).await {
+                                    Ok(()) | Err(Error::Api { status: 404, .. }) => {}
+                                    Err(error) => return Err(error),   // <- early return
+                                }
+                            }
+                            self.storage.remove(profile)
+      A successful `--revoke` for this profile would have removed the directory. It
+      exists with a complete identity. Either the helper never ran, or its DELETE
+      failed and client.rs:190 returned Err before client.rs:193 — the exact failure
+      REQ-05 was written to catch. The plan presents neither: it presents success.
+
+      Consequence for the claim: `ensure()` reloads that identity and reuses
+      `existing.hostname` (client.rs:142-145, 175-182), so a restart WOULD revive
+      nd5vkrzt3tdc. "A restart cannot revive the old host" is false for the profile
+      this measurement used.
+
+      What is still true: the host does not serve now — I measured
+      `connect=000 err=TLS connect error: … unexpected eof while reading` at 20:08,
+      and wildcard DNS (three names, same edge 168.220.93.252) means that proves
+      reachability died, not that the registration was freed.
+
+      No artifact anywhere records the `--revoke` command, its exit code, or the
+      +10/+20/+30 s probes. The one file that would prove the identity half (its
+      absence) proves the opposite.
+    fix: |
+      Two changes, both small:
+      1. Re-run the experiment so the claim matches an artifact: `bionichat-tunnel
+         --revoke --profile probe`, capture its exit code and stderr, then
+         `test ! -d ~/.local/share/opentunnel/probe && echo GONE`. Until that prints
+         GONE, §5 and R4 say "the helper is asked to delete the identity" — not
+         "identity deleted".
+      2. Say in §5 what the reachability rows rest on and that they were observed at
+         +10/+20/+30 s only, or keep the timing rows out and state "did not answer
+         at 20:08, 70 minutes later" (I re-measured that).
+      REQ-05 stays as written: it is the requirement this run would have failed.
+
+  - id: F-2
+    severity: Major
+    claim: |
+      plan §5 table (plan.md:127-131):
+        | before `--revoke` | `200`, 12 bytes |
+        | +10 s / +20 s / +30 s after | connection failed |
+        | DNS before and after | the same provider edge IP — wildcard, so DNS proves nothing |
+      and plan §10.1 (plan.md:262-264): "Until then REQ-05 keeps the narrow claim."
+    checked_with: |
+      cat /tmp/opencode/probe/http.log ; stat the probe dir files
+      dig +short aaaa1111bbbb.opentunnel.xyz zzzz9999yyyy.opentunnel.xyz kfgepc72im6k.opentunnel.xyz
+      curl -m 10 -o /dev/null -w '%{http_code} %{errormsg}' https://kfgepc72im6k.opentunnel.xyz/logo.svg
+      md5sum plan.md (to date the read)
+    result: |
+      The DNS row is exact and I reproduced it: three names, one IP.
+        aaaa1111bbbb.opentunnel.xyz  168.220.93.252
+        zzzz9999yyyy.opentunnel.xyz  168.220.93.252
+        kfgepc72im6k.opentunnel.xyz  168.220.93.252
+      "wildcard, so DNS proves nothing" is correct and it is the most useful line in
+      the table.
+
+      The timing rows have no artifact. http.log has exactly two origin hits, nine
+      seconds apart (19:54:58, 19:55:07); nothing records which one was "before" or
+      when `--revoke` ran, so "+10 / +20 / +30 s" cannot be checked against anything.
+
+      "The old host stops reaching this machine" is present tense from a 30 s window.
+      I can strengthen it — at 20:08 the probe host refused TLS — so the sentence is
+      now true, but it is true because of a later observation, not the recorded one.
+      Say which.
+
+      §10.1 is now stale in the opposite direction: §5 says the experiment is
+      measured, §10.1 says "Until then REQ-05 keeps the narrow claim". The document
+      asserts both. A judge cannot tell whether REQ-05 is settled.
+    fix: |
+      Give each row its observation time and the command that produced it, add the
+      20:08 re-measurement, and delete §10.1 from the open list (or move the whole
+      experiment out of §5 back to §10 while it is unsettled).
+
+  - id: F-3
+    severity: Major
+    claim: |
+      contract REQ-01: "bare `/mcp` … is refused outright once a public URL exists
+      (fail closed, not fail open)."
+      plan §3 (plan.md:89-91): `let Some(expected) = guard.as_deref() else {
+      return self.public_url().is_none();  // no secret + a public URL = refuse };`
+    checked_with: |
+      rg -n 'token_matches' crates/bionichat-core/src   -> two hits
+      awk on hub/mod.rs:344-362 (route table) and hub/http.rs:43-57, 95-99
+      rg -n 'set_public_url' crates/
+    result: |
+      `token_matches` is called from exactly ONE place: http.rs:49, inside
+      `post_mcp_guarded`. The bare `/mcp` route is wired to `post_mcp` (mod.rs:361),
+      and `post_mcp` (http.rs:95-99) never calls `token_matches`. So the new
+      fail-closed branch would compile, pass its unit test, and never run on the one
+      route REQ-01 names.
+
+      Worse, the route is chosen by a value snapshotted once:
+        mod.rs:344-348  let armed = self.token.lock()…is_some();
+        mod.rs:358-362  app = if armed { …not_found } else { …post_mcp };
+      while the public URL is set later at run time (crates/bionichat/src/main.rs:74
+      and app.rs:149). A hub started without a secret and given a URL when the
+      tunnel comes up keeps the open `/mcp` route for its whole life — the exact
+      state REQ-01 calls "fail open".
+
+      The plan's §4 wiring does not touch the route selection, and no acceptance
+      step covers it except acceptance #6, which as specified would pass because the
+      test would call `token_matches`, not `/mcp`.
+    fix: |
+      Wire the check into the route, not only the guard: either route bare `/mcp` to
+      a handler that calls `token_matches("")`, or make `post_mcp` refuse when
+      `self.public_url().is_some() && self.token().is_none()`, and add one line to
+      §4 saying so. The test for acceptance #6 must drive `/mcp` through the router
+      (it already has one after §4's `router()`), not call the guard directly.
+
+  - id: F-4
+    severity: Major
+    claim: |
+      plan §11a: "**v1 (this change):** … `tools/list` omits blocked tools"
+      (plan.md:282)
+      plan §12: "A blocked tool is still advertised: `tools/list` keeps returning it
+      and a call answers `-32001` … Hiding it is a P1 item in `security-posture`"
+      (plan.md:304-307)
+      security plan P1.5: "Dropped from the access change (contract REQ-09) because
+      it cannot be half-built" (security-posture/plan.md:103)
+      contract: REQ-09 no longer exists (requirements run REQ-01,02,03,04,05,06,07,08).
+    checked_with: "read all three documents; rg -n 'REQ-09' docs/tasks/"
+    result: |
+      Three documents, three answers. §11a ships it in v1; §12 says it is P1 and
+      explicitly describes today's behaviour as "still advertised"; the security
+      plan says it was dropped from this change and the contract no longer carries
+      REQ-09 at all. A builder reading §11a writes the filter; a builder reading §12
+      does not; the judge has no requirement to grade against.
+      Today's code is unambiguous — the tool is kept and annotated:
+        tools.rs:243-255  let decision = policy::decision(…);
+                          out.push(json!({ "name": name, …, "policy": decision_name(decision) }));
+      so "keeps returning it" is true and §12 is the accurate section.
+    fix: "Delete the `tools/list` bullet from §11a. §12 and security P1.5 already agree."
+
+  - id: F-5
+    severity: Major
+    claim: |
+      security plan OPEN-1 (security-posture/plan.md:65-67): "with the three denied,
+      the remaining allowed defaults are `read`, `glob`, `grep` with **no path
+      bound**".
+    checked_with: |
+      rg -n '"glob"|"grep"' crates tools --glob '!**/tests/**'  -> only doc prose, no Tool::new
+      grep Tool::new on tools/fs/src/lib.rs, tools/skill/src/lib.rs
+      awk tools/core/src/main.rs:37-39
+      python3 dump of ~/.local/share/bionichat/registry.json (servers)
+      crates/bionichat-core/src/policy.rs:16-27
+    result: |
+      There is no `glob` tool and no `grep` tool anywhere on this box. The core
+      server advertises exactly:
+        fs:    read (fs/src/lib.rs:207), write (:220), edit (:231)
+        bash   (tools/bash/src/lib.rs:48)
+        skill  (tools/skill/src/lib.rs:146)
+        tools/core/src/main.rs:37-39  fs::Fs::tools() + bash::tools() + skill::tools()
+      The registry has one server, `core`; its policies are the three allow keys
+      only, so with those three denied the remaining Allow set is **read and skill**.
+      The claim is also right about the missing path bound: policy.rs:16-27 returns
+      `Decision::Allow` for any absent key and ignores `read_only`, so read is
+      unrestricted — which is the sentence's real point and it survives the fix.
+    fix: |
+      "read and `skill` with no path bound" — and `skill` is itself a file reader,
+      so say "two unbounded readers". The conclusion (a leaked link still reads
+      `~/.ssh`) holds verbatim.
+
+  - id: F-6
+    severity: Major
+    claim: |
+      plan §9 (plan.md:253):
+      `test "$(grep -c "$SECRET" ~/.local/share/bionichat/requests.jsonl 2>/dev/null || echo 0)" = 0 || echo LEAK`
+    checked_with: |
+      printf 'abc' > /tmp/opencode/audit3/x.jsonl
+      test "$(grep -c "zzz" /tmp/opencode/audit3/x.jsonl || echo 0)" = 0 && echo PASS || echo FAIL
+    result: |
+      Reproduced: it prints FAIL (i.e. "LEAK") on a file with zero matches.
+      `grep -c` prints "0" AND exits 1 when nothing matches, so `|| echo 0` appends
+      a second "0"; the substitution is "0\n0" and `test … = 0` is false. The step
+      therefore reports a leak on every run, including a correct one — and it is the
+      only live check for REQ-06, the requirement the whole redaction section
+      exists to satisfy. A check that cannot pass is not a check.
+    fix: |
+      `grep -q "$SECRET" file && echo LEAK || echo clean` (no arithmetic), or
+      `! grep -q …` inside the if. Same for any other `grep -c` in the acceptance.
+
+  - id: F-7
+    severity: Major
+    claim: |
+      plan §6 (plan.md:150): "| session title derivation | `redact_secret(text,
+      hub.token())` | title helper called from `state.rs` |"
+      contract acceptance #5: "…or in a session title".
+    checked_with: |
+      grep -n 'fn call_title' -A12 crates/bionichat-core/src/hub/sessions.rs
+      grep -n 'count_call' crates/bionichat-core/src/hub/activity.rs crates/bionichat-core/src/hub/sessions.rs
+      grep -n 'session_title' crates/bionichat/src/state.rs
+      grep -n 'save_sessions\|title' crates/bionichat-core/src/hub/sessions.rs
+    result: |
+      The citation points at the renderer, not the writer.
+        sessions.rs:170  pub(super) fn call_title(tool, arguments) -> Option<String>
+        activity.rs:113  self.count_call(&sid, Self::call_title(call.tool, call.arguments));
+        sessions.rs:184  pub(super) fn count_call(&self, sid, title: Option<String>)
+        sessions.rs:35   pub title: Option<String>,
+        state.rs:516     pub(crate) fn session_title(visit: &ChatSession) -> String {
+      `state.rs` only formats a title that is already stored. The value is derived in
+      sessions.rs:170, stored on ChatSession.title and persisted by `save_sessions`.
+      Redacting at the cited site hides it on screen and leaves it in sessions.json —
+      "stored with the value replaced" (plan.md:171) would be false, and acceptance
+      #5 would pass on the UI while failing on disk.
+    fix: "Cite `sessions.rs:170` (derivation) or `sessions.rs:184` (storage), and say the renderer is not a sink."
+
+  - id: F-8
+    severity: Major
+    claim: |
+      plan §11a: "New link / Stop (with identity verification) / Bring back, image
+      ring cleared" (plan.md:280)
+      contract REQ-05: "Stop kills the helper, runs `--revoke`, then verifies the
+      identity file is gone before it clears the public URL and the images."
+    checked_with: |
+      awk tunnel.rs:182-219 ; client.rs:186-194 ; storage.rs:165-173
+      rg -n 'profile_dir|data_dir' vendor/opentunnel/src crates/bionichat-core/src
+      grep -n 'New tests' -A5 docs/tasks/access-revoke/plan.md
+    result: |
+      No mechanism is specified for the verification §11a claims, and the existing
+      supervisor cannot perform it:
+        tunnel.rs:197-210  runs the helper with a 30 s timeout
+        tunnel.rs:211-217  `if !output.status.success() { … return failed }`
+        tunnel.rs:218      `self.set(TunnelInfo::off())`   <- on exit 0 only
+      Exit 0 does not mean the identity is gone: `client.remove` returns Ok without a
+      DELETE when `storage.load` yields None (client.rs:187) and `storage.remove`
+      treats NotFound as Ok (storage.rs:168-171). So a helper that revoked nothing
+      exits 0 and the manager reports `off`.
+
+      Nothing in the core crate can see the identity: the path lives in the vendored
+      crate (`storage.rs:43 Self::at(paths::data_dir())`), not exposed to
+      `bionichat-core`. And §8's "New tests" list has no identity test.
+      F-1 is this same gap showing up in the measurement.
+    fix: |
+      Say how it is verified in §4/§5: either a `--revoke --check` style exit code
+      from the helper (the vendor is vendored, so a small addition is in scope) or a
+      path returned by the helper on stdout that the core checks with
+      `!Path::exists()`. Add the acceptance line: "Stop with the identity still on
+      disk → the card stays `on` and says the stop failed."
+
+  - id: F-9
+    severity: Minor
+    claim: |
+      plan §1 (plan.md:40): "| no 429 and no `Retry-After` anywhere |
+      `rg 'TOO_MANY_REQUESTS|429|retry-after' crates tools` → none |"
+    checked_with: "rg -n 'TOO_MANY_REQUESTS|429|retry-after' crates tools; echo rc=$?"
+    result: |
+      Carried from round 1 (S-05) and round 2 (S2-06), third read, still not fixed.
+      The command exits 0 with one line:
+        crates/bionichat/src/sidebar.rs:21  (an SVG path literal containing "429")
+      The conclusion is true — no 429 status, no limiter, no Retry-After — but a cell
+      that says "none" next to a command that prints a hit is false as written.
+    fix: "Quote the hit and name it as a false positive, or use a pattern that cannot match an SVG path."
+
+  - id: F-10
+    severity: Minor
+    claim: |
+      security plan (security-posture/plan.md:12): "clippy `-D warnings` 0; **122
+      tests total** — core 98, app 23 unit, ergonomics 1 over 24 scenes |
+      `cargo test --workspace`"
+      and :124 "122 tests including the 24-scene ergonomics gate".
+    checked_with: "cargo test --workspace (15 targets, per-target 'test result:' lines); TEST_EXIT=0"
+    result: |
+      The cited command runs 150, not 122:
+        bash 2, bionichat 23, ergonomics 1, core lib 98, bionichat_core main 0,
+        bionichat_tunnel 0, core main 0, fs 3, opentunnel 22, skill 0,
+        doc-tests: opentunnel 1, the rest 0   -> 150
+      122 is the two crates plus the gate, which is what the breakdown names. The
+      word "total" is the defect: the number understates the workspace by the 28
+      tool tests. Line 124 says "122 tests" without "total" and is defensible.
+    fix: "'122 tests in the two crates (98 + 23 + 1); 150 across the workspace'."
+
+  - id: F-11
+    severity: Minor
+    claim: |
+      security plan (security-posture/plan.md:24): "guesses a subdomain |
+      impractical; the hostname is random, but **nothing lets the owner rotate it**"
+    checked_with: |
+      tools/tunnel/src/main.rs:24,42,110-117 (a --profile flag and a --revoke branch)
+      crates/bionichat-core/src/tunnel.rs:182 (TunnelManager::revoke, no caller)
+      rg -n 'revoke' crates/bionichat/src/
+    result: |
+      The owner can rotate today, from a terminal:
+        bionichat-tunnel --revoke --profile <p>   (main.rs:110-117)
+      and `TunnelManager::revoke()` exists (tunnel.rs:182). What is missing is a UI
+      caller — which is what plan §5 adds. In a "today" column, "nothing lets the
+      owner rotate it" is false; "no control in the window" is true.
+      Also unverified: "the hostname is random". What is measurable is that the
+      hostname equals the tunnel id (`tunnel.json` for the probe: id and hostname
+      both `nd5vkrzt3tdc`, 12 chars), and that the value comes from the server. How
+      the server derives it is not on this box.
+    fix: "'no rotate control in the window (the helper's --revoke exists)' and drop the word random, or mark it unverified."
+
+  - id: F-12
+    severity: Minor
+    claim: |
+      security plan (security-posture/plan.md:80-81): "the promises sent at
+      `initialize` (`hub/mod.rs:315`) are frozen for the session while authorization
+      is re-read per call (`hub/tools.rs:188`)."
+    checked_with: |
+      awk hub/mod.rs:301-320 ; awk hub/tools.rs:185-200, 411-424, 453-478
+      awk hub/http.rs:218-229
+    result: |
+      Two halves, one right one mis-cited.
+      Right: mod.rs:315 `"instructions": Self::briefing(&self.registry()),` is sent
+      once per initialize; mod.rs:301-305 echoes the client's protocolVersion.
+      Mis-cited: tools.rs:188 is `let registry = self.registry();` inside
+      `tools_union` — the tools/list path. The per-call gate is
+      tools.rs:411 `policy::decision(&registry.policies, …)` with the reload at
+      tools.rs:466 `let registry = self.registry();` inside `route_call`. Both prove
+      the point; 188 proves it for listing only.
+      Not mentioned and worth one clause: a client that re-initializes on every call
+      (Gemini, http.rs:220) gets the promise re-sent, so it is not frozen for that
+      client.
+    fix: "Cite `hub/tools.rs:466` (or :411), and note the promise is only frozen for a client that initializes once."
+
+  - id: F-13
+    severity: Minor
+    claim: |
+      security plan P1.5 (security-posture/plan.md:103-106): "hiding a `Deny` tool at
+      the top of `tools_union` also removes its route (`hub/tools.rs:238` vs `:245`)".
+    checked_with: "awk crates/bionichat-core/src/hub/tools.rs 236-246"
+    result: |
+      The mechanism is right, the lines are wrong.
+        236  if let Some(owner) = seen.insert(name.clone(), &spec.name) {
+        237-240  eprintln!("hub: `{name}` is advertised by both `{owner}` and `{}`", …)
+        242  routes.insert(name.clone(), (spec.name.clone(), tool.name.clone()));
+        243-244  let decision = policy::decision(…);
+        245  out.push(json!({
+      238 is a line inside an eprintln! format string. The pair that brackets the
+      decision is 242 (route) vs 245 (push), which is presumably what was meant.
+      The -32602 claim is exact: tools.rs:362-364 "unknown tool `{name}` …" with code
+      -32602, and mod.rs:272 does promise "-32001 denied".
+    fix: "`:242` vs `:245`."
+
+  - id: F-14
+    severity: Minor
+    claim: |
+      contract REQ-02: "Unix: created 0600 and an existing file is **chmod'ed to
+      0600 on every save**."
+    checked_with: "read plan §2 (plan.md:51-62); lib.rs:23-27; round 2's P-01 probe"
+    result: |
+      The plan deliberately removed the chmod: "No `set_permissions` after the
+      rename: a fresh inode is created 0600, and the rename replaces an older 0644
+      file whole" (plan.md:58-62). The outcome is the same (0600 either way, measured
+      in round 2's P-01 cases B/C/D) but the mechanism the contract names does not
+      exist in the implementation. A judge grading REQ-02 literally will look for a
+      chmod and not find one.
+    fix: "'created 0600, and a save over an existing 0644 file leaves it 0600 (create_new + rename)'."
+
+  - id: F-15
+    severity: Minor
+    claim: |
+      plan §6a (plan.md:184): "built from the existing shape (`hub/activity.rs:33-47`)"
+    checked_with: "awk crates/bionichat-core/src/hub/activity.rs 29-47"
+    result: |
+      `ActivityEntry` is activity.rs:31-43 (`pub struct` at 31, closing brace at 43).
+      33-47 covers the fields plus the closing brace plus the next doc comment. The
+      shape is right; the range overshoots by four lines.
+    fix: "`:31-43`."
+
+  - id: F-16
+    severity: Minor
+    claim: |
+      plan §6 (plan.md:159): "`save_activity` re-serialises from memory (`:73-97`)"
+    checked_with: "awk crates/bionichat-core/src/hub/activity.rs 72-100"
+    result: |
+      The claim is TRUE and it is the fact brief item 3 asked for: save_activity
+      (74-95) walks `self.activity` — the in-memory `VecDeque<ActivityEntry>` — and
+      `write_atomic`s every entry, so a redaction applied only in `append_activity`
+      is undone the next time a chat is deleted (sessions.rs:261 calls it).
+      The range is off: 95 is the closing brace, 96-97 are `note`'s doc comment. The
+      choke point named, `note()` at `:100-113`, is correct and covers both writers.
+    fix: "`:74-95`. Nothing else to change — this paragraph is right and I verified it line by line."
+
+  - id: F-17
+    severity: Minor
+    claim: |
+      plan §11a (plan.md:281): "request log, stderr line, `tunnel.log`, titles:
+      redacted" versus §6 (plan.md:154-155): "`tunnel.log` — … the lines are the
+      profile and the hostname."
+    checked_with: "tail -25 ~/.local/share/bionichat/tunnel.log; awk tunnel.rs 126-150"
+    result: |
+      §6 is right and §11a is stale. tunnel.log holds "starting … (profile default)",
+      "public URL https://…", and helper stderr; no line has a secret, so there is
+      nothing to redact and `note()` (tunnel.rs:140-150) never receives one. Left as
+      written, a builder adds a redaction call to a site with no secret and a judge
+      looks for a test that cannot exist.
+    fix: "Drop tunnel.log from §11a's redacted list; §6 and REQ-06 already say it needs no rule."
+
+# ============================================================== closed
+closed:
+  - id: S2-01
+    severity_was: Blocker
+    checked_with: |
+      awk app.rs:96-108; python3 dump of ~/.local/share/bionichat/registry.json
+      (policies), registry.rs:50-54, settings page labels
+    result: |
+      Fixed, and the rewrite is exact. app.rs:101-108 is still
+        fn default_policies(registry: &mut Registry) {
+            for tool in ["bash", "write", "edit"] {
+                registry.policies.entry(format!("core__{tool}")).or_insert(Decision::Allow);
+            }
+        }
+      and the live registry.json holds all three keys explicitly:
+        {"core__bash": "allow", "core__edit": "allow", "core__write": "allow"}
+      so `or_insert` never fires and "changing the default is a no-op here" is true.
+      OPEN-1 now says the real action is an explicit write of `deny`, names both
+      routes (Servers page or one-shot migration), and notes `Decision` has no
+      `Block` variant (registry.rs:50-54 is Allow | Ask | Deny). The former "shrinks
+      it today" over-claim is replaced by "take it with P1.2, not before". The one
+      defect introduced inside that paragraph is F-5 (glob/grep).
+
+  - id: S2-02
+    severity_was: Major
+    checked_with: "grep -n 'fn public_url|fn public_base' publish.rs; rg 'public_base' crates"
+    result: |
+      Fixed. §3 now reads `return self.public_url().is_none();` and
+      publish.rs:113 is `pub fn public_url(&self) -> Option<String>`. `public_base`
+      appears nowhere in crates/ (rg exit 1). The logic is right: Some(url) +
+      no-secret -> is_none() false -> refuse. (It is still never reached from the
+      bare route — F-3.)
+
+  - id: S2-03
+    severity_was: Major
+    checked_with: "grep -n 'fn .*images|fn publish' publish.rs; awk publish.rs 140-210; awk mod.rs 105-110"
+    result: |
+      Fixed as a spec. §3 now declares `pub fn clear_images(&self)` with its body and
+      its locking rule, and the surrounding sentence is exact: mod.rs:108 is
+      `images: Mutex<std::collections::VecDeque<publish::PublishedImage>>`, filled by
+      `publish_images` (publish.rs:123), read by `published_image` (:198). Nothing
+      clears it today — confirmed.
+
+  - id: S2-04
+    severity_was: Major
+    checked_with: "awk tunnel.rs 230-233; sed -n '119,120p' plan.md"
+    result: |
+      Fixed. Plan now says `TunnelManager::start(port)` and cites tunnel.rs:230,
+      which is exactly `pub async fn start(&self, hub_port: u16) -> TunnelInfo`. The
+      secret is indeed never passed to the helper.
+
+  - id: S2-05
+    severity_was: Major
+    checked_with: "awk request_log.rs 27-101"
+    result: |
+      Fixed. The row is now two rows: headers at `request_log.rs:65-80` and body at
+      `:88` (`body: String::from_utf8_lossy(&body[..kept]).into_owned(),`). The old
+      trap (a builder editing 65-80 and leaving the body) is gone. The `path: &'a str`
+      at :31 is no longer an obstacle either — binding `let path = redact_path(path)`
+      before the Record literal satisfies the lifetime.
+
+  - id: S2-07
+    severity_was: Minor
+    checked_with: "sed -n '51,62p' plan.md; round 2's /tmp/opencode/audit2/mode.rs results"
+    result: |
+      Fixed, and fixed the right way: step 4 is gone and §2 now states why, with the
+      measurement (0600 under umask 002 and 022) and the REQ-03 consequence ("every
+      error therefore happens before the target is touched"). The only residue is
+      contract REQ-02 still naming a chmod — F-14.
+
+# ============================================================== open
+open:
+  - id: O-1
+    question: "Does the provider free the old hostname on DELETE /api/tunnel/{id}?"
+    why: "REQ-05 depends on it; F-1 shows the recorded run cannot answer it because its identity still exists."
+    probe: "Start the helper on the surviving `probe` profile (--port 18787 --profile probe, read the printed host), kill it, --revoke --profile probe, capture the exit code, then `test ! -d ~/.local/share/opentunnel/probe` and dig/curl the old host until it stops answering. Record the time."
+
+  - id: O-2
+    question: "Do Claude / Gemini / ChatGPT connectors accept a URL whose path carries the secret?"
+    why: "plan §10.2 and the whole UX rest on it; honestly labelled 'expected to work; unverified'."
+    probe: "paste https://<host>/s/<64 hex>/mcp into each custom connector and record the result."
+
+  - id: O-3
+    question: "With the surviving probe identity, does a restart re-register nd5vkrzt3tdc?"
+    why: "F-1 infers it from client.rs:142-145 (ensure reuses existing.hostname). Inference, not measurement."
+    probe: "bionichat-tunnel --port 18787 --profile probe and compare the printed URL to nd5vkrzt3tdc.opentunnel.xyz. Non-destructive to the default profile."
+
+  - id: O-4
+    question: "Is the hostname random, and how long is it?"
+    why: "security plan §1 leans on 'impractical to guess'. The measured fact is id == hostname, 12 lowercase base36 chars — the server's derivation is not on this box."
+    probe: "create five throwaway profiles and record the ids; check the alphabet and collision behaviour."
+
+  - id: O-5
+    question: "Do the connector vendors store the URL as configuration?"
+    why: "plan §12 states it as fact and it is the premise for rotation mattering. Unverifiable here."
+    probe: "read each vendor's connector docs, or state it as 'likely' — one word."
+
+# ============================================================== gates
+gates:
+  cargo_test_workspace:
+    exit: 0
+    command: "cargo test --workspace"
+    log: /tmp/opencode/audit3/gates.log
+    counts:
+      bash_lib: 2
+      bionichat_main: 23
+      ergonomics: 1
+      bionichat_core_lib: 98
+      fs_lib: 3
+      opentunnel_lib: 22
+      opentunnel_doctest: 1
+      others_zero: 7
+      total: 150
+    note: "core 98 + app 23 + ergonomics 1 = 122, the number the security plan quotes; the workspace total is 150 (F-10)."
+  cargo_clippy:
+    exit: 0
+    command: "cargo clippy --workspace --all-targets -- -D warnings"
+    log: /tmp/opencode/audit3/gates.log
+    note: "no error/warning lines in the log; Finished dev profile."
+  measured_numbers:
+    lines_and_files:
+      bionichat: { files: 23, lines: 5790 }
+      bionichat_core: { files: 32, lines: 6844 }
+      tools: { files: 5, lines: 1294 }
+      two_crates: 12634
+    largest_files: [575, 559, 544, 520, 452, 450, 450]
+    verdict: "every number in the security plan's table is exact"
+
+# ============================================================== verified (no action)
+verified:
+  - claim: "with_token / token_matches, constant-time, true when unarmed | publish.rs:42-70"
+    checked_with: "awk crates/bionichat-core/src/hub/publish.rs 37-75"
+    evidence: |
+      42 `pub fn with_token(self: Arc<Self>, token: String) -> Arc<Self>`
+      52 `pub(super) fn token_matches(&self, candidate: &str) -> bool`
+      57-59 `let Some(expected) = guard.as_deref() else { return true; };`
+      64-68 length check then xor-accumulate; `diff == 0`
+
+  - claim: "guarded route + bare-route swap | mod.rs:350, 356-362"
+    checked_with: "awk hub/mod.rs 339-369"
+    evidence: |
+      350 `.route("/s/{token}/mcp", post(http::post_mcp_guarded))`
+      356-357 comment "The bare route is a live hole once a token exists…"
+      358-362 `app = if armed { app.route("/mcp", post(http::not_found)) } else { app.route("/mcp", post(http::post_mcp)) };`
+      344-348 the `armed` snapshot; 341 `TcpListener::bind(("127.0.0.1", self.port))`
+
+  - claim: "handler, 404 on mismatch | http.rs:43-57"
+    checked_with: "awk hub/http.rs 43-57, 95-99"
+    evidence: |
+      49-51 `if !hub.token_matches(&token) { return not_found().await; }`
+      55-57 `pub(super) async fn not_found() -> Response { StatusCode::NOT_FOUND.into_response() }`
+      95-99 `post_mcp` — no token check (the F-3 hole)
+
+  - claim: "wait_ready posts to {public_url}/mcp, stops the helper on failure | tunnel.rs:358-371, :286, :301"
+    checked_with: "awk tunnel.rs 280-305, 355-375"
+    evidence: "363 `let target = format!(\"{public_url}/mcp\");` 369 `.post(&target)`; 286 `match self.wait_ready(&public_url).await`; 301 `self.stop().await;`"
+
+  - claim: "TunnelManager::revoke() exists, no caller | tunnel.rs:182-219"
+    checked_with: "awk tunnel.rs 180-220; rg '\\.revoke\\(' crates"
+    evidence: "182 `pub async fn revoke(&self) -> TunnelInfo`; 183 `self.stop().await;`; 197 30 s timeout; 211 exit-status check; 218 `self.set(TunnelInfo::off())`; no caller in crates/"
+
+  - claim: "helper --revoke: DELETE the tunnel, delete the local identity, exit 0; refuses (exit 3) while port+2 is held | main.rs:76-88,110-118"
+    checked_with: "awk tools/tunnel/src/main.rs 70-125; awk vendor/opentunnel/src/client.rs 185-194; awk api.rs 154-160"
+    evidence: |
+      76 `let lock = std::net::TcpListener::bind(("127.0.0.1", args.port + 2));`
+      81-87 stderr "another bionichat tunnel is already running…" + `std::process::exit(3);`
+      110-117 `if args.revoke { client.remove(&args.profile).await.context(…)?; println!("revoked {}", args.profile); return Ok(()); }`
+      186-194 remove(): DELETE, 404 tolerated, Err returns early, then `storage.remove(profile)`
+      The code claim is exact. The behaviour is what F-1 shows did not happen in the recorded run.
+
+  - claim: "write_atomic = fs::write + rename (0666 & ~umask = 664 here) | lib.rs:23-27"
+    checked_with: "awk lib.rs 21-28; ls -l ~/.local/share/bionichat/"
+    evidence: "25 `std::fs::write(&temp, text)?;` 26 `std::fs::rename(&temp, path)`; the live dir is 664 on every file except requests.jsonl"
+
+  - claim: "only mode(0600) in the repo, create-only, unix-only | request_log.rs:118-122"
+    checked_with: "rg -n 'OpenOptionsExt|\\.mode\\(0o' crates tools; awk request_log.rs 115-124"
+    evidence: "118 `#[cfg(unix)]` 120 `use std::os::unix::fs::OpenOptionsExt as _;` 121 `options.mode(0o600);` — the only hit in the tree"
+
+  - claim: "referer/origin printed verbatim on initialize | http.rs:120-129"
+    checked_with: "awk hub/http.rs 110-135"
+    evidence: "120 initialize guard; 123 `for name in [\"referer\", \"origin\", \"x-request-id\"]`; 125 `line.push_str(&format!(\" {name}={value}\"));`; 128 `eprintln!(\"{line}\");`"
+
+  - claim: "image route takes no path secret, images in memory | mod.rs:351, publish.rs:154-205"
+    checked_with: "awk publish.rs 140-208; awk hub/http.rs 20-41"
+    evidence: "351 `.route(\"/files/{token}/{name}\", get(http::get_file))`; http.rs:24-25 `hub.published_image(&token)`; publish.rs:158-166 push_back/pop_front ring; :198 lookup"
+
+  - claim: "getrandom = \"0.2\" already a direct dep; reqwest 0.13 already a production dep"
+    checked_with: "awk crates/bionichat-core/Cargo.toml 9-20"
+    evidence: "12 `getrandom = \"0.2\"`; 13 `reqwest = { version = \"0.13\", … }` — so §4's 'reqwest is already a production dependency' holds and the acceptance #1 listener needs no new dep"
+
+  - claim: "ASK_TIMEOUT = 60 s; approval parks a oneshot and Hub::resolve has no caller outside tests | mod.rs:63, approval.rs:89-108"
+    checked_with: "awk mod.rs 55-70; awk approval.rs 45-125; rg '\\.resolve\\(|resolve_session\\(' crates"
+    evidence: |
+      63 `pub const ASK_TIMEOUT: Duration = Duration::from_secs(60);`
+      89 `pub(super) async fn ask(`, 97-108 insert Pending, 110-120 emit, 122 `timeout(self.ask_timeout, answer)`
+      52 `pub fn resolve`, 58 `pub fn resolve_session`; callers: tests/approvals.rs:62,107 and tests/rpc.rs:39 only
+      (http.rs:147 `resolve_session` is a free function of the same name, not the method — no contradiction)
+
+  - claim: "the state dir is ~/.local/share/bionichat (unix) / %LOCALAPPDATA%\\bionichat (windows)"
+    checked_with: "awk app.rs 25-76; ls ~/.local/share/bionichat/"
+    evidence: "72-73 home/.local/share/bionichat; 55-58 LOCALAPPDATA/bionichat; live dir exists with registry.json, activity.jsonl, requests.jsonl, tunnel.log, sessions.json, prefs.json"
+
+  - claim: "background job logs are ~/.cache/bionichat/jobs/<id>.log with stdout+stderr, never cleaned, outside the state dir"
+    checked_with: "awk tools/bash/src/lib.rs 83-96, 146-171; grep -n 'remove_file|remove_dir|cleanup|retain' tools/bash/src/lib.rs; echo $XDG_CACHE_HOME"
+    evidence: |
+      83-96 `jobs_dir()`: `XDG_CACHE_HOME` -> `HOME/.cache` -> `USERPROFILE/.cache`, then `.join("bionichat/jobs")`
+      148-149 `let log = dir.join(format!("{id}.log"));`
+      157 `let wrapped = format!("{{ {command}\n}} > '{}' 2>&1; echo $? > '{}'", log.display(), …)`
+      175 is a bad-id guard; no removal path anywhere in the file (grep exit 1)
+      XDG_CACHE_HOME is unset here, so the literal path is exactly ~/.cache/bionichat/jobs/
+      and it is outside ~/.local/share/bionichat — the plan's §11a sentence is true
+
+  - claim: "save_activity rewrites the file from the in-memory list; attach_activity_store reloads from disk"
+    checked_with: "cat -n crates/bionichat-core/src/hub/activity.rs (164 lines); grep -rn save_activity crates/"
+    evidence: |
+      74-95 `save_activity`: iterates `let feed = self.activity.lock()…`, `serde_json::to_string(entry)` per entry, `write_atomic(&path, &lines)`
+      100-113 `note()`: builds the entry from CallRecord, `count_call` title at 113, `append_activity`, push_front, sink emit
+      50-70 `attach_activity_store`: reads the file and pushes rows into memory (no write)
+      caller: sessions.rs:261 (chat delete) -> `self.save_activity()`
+      So "the choke point is note()" is correct: it feeds both file writers and the live feed
+
+  - claim: "resolve_session merges every Gemini-UA caller into client/gemini | plan §6a"
+    checked_with: "awk hub/http.rs 173-260"
+    evidence: "223-228 `let (key, display) = stateless_identity(…); if matches!(key.as_str(), \"gemini\" | \"anonymous\") { hub.ensure_client_session(format!(\"client/{key}\"), display) }`; 264-274 gemini key from clientInfo name or a generic name over a Google UA"
+
+  - claim: "core advertises bash, write, edit (+ read and skill)"
+    checked_with: "awk tools/core/src/main.rs 30-41; grep Tool::new on fs, bash, skill"
+    evidence: "37-39 `fs::Fs::tools()`, `bash::tools()`, `skill::Skill::tools()`; fs:207 read, :220 write, :231 edit; skill:146 skill; bash:48 bash. No glob, no grep (F-5)"
+
+  - claim: "tools/list annotates instead of filtering a denied tool"
+    checked_with: "awk hub/tools.rs 229-258; awk policy.rs 16-27"
+    evidence: "243-244 decision looked up per tool; 245-255 out.push with `\"policy\": decision_name(decision)`; no skip on Deny. Absent key -> Decision::Allow (policy.rs:22-27)"
+
+  - claim: "activity audit is 664"
+    checked_with: "ls -l ~/.local/share/bionichat/"
+    evidence: "-rw-rw-r-- activity.jsonl; requests.jsonl is -rw------- (open_append's 0600)"
+
+  - claim: "request log is opt-in, 32 KiB cap, header values redacted"
+    checked_with: "awk request_log.rs 15-25, 55-101; awk app.rs 143-147"
+    evidence: "16 `const MAX_BODY: usize = 32 * 1024;`; 19-25 SECRET_HEADERS with `«redacted:{}»` at 68; app.rs:145 `if env::var(\"BIONICHAT_LOG_REQUESTS\").is_ok_and(|v| v == \"1\")`"
+
+  - claim: "a real runtime handle is not stored today (the async bridge is new)"
+    checked_with: "grep -n 'Handle::current|Runtime|block_on|spawn' crates/bionichat/src/main.rs"
+    evidence: "50 `let runtime = tokio::runtime::Runtime::new()`, 57 `runtime.block_on`, 59/70 tokio::spawn — no handle kept; `ASYNC` does not exist"
+
+  - claim: "the acceptance's live hostname is the current one"
+    checked_with: "tail -25 ~/.local/share/bionichat/tunnel.log; curl -m 10 -o /dev/null -w '%{http_code}' https://kfgepc72im6k.opentunnel.xyz/logo.svg"
+    evidence: "19:56:44 `public URL https://kfgepc72im6k.opentunnel.xyz`; GET /logo.svg -> 200, 588 bytes at 20:08"
+
+  - claim: "TLS terminates at the provider (security plan §1)"
+    checked_with: "openssl s_client -servername kfgepc72im6k.opentunnel.xyz -connect …:443 | openssl x509 -noout -subject -issuer"
+    evidence: "subject CN=kfgepc72im6k.opentunnel.xyz, issuer C=AT O=ZeroSSL GmbH CN=ZeroSSL ECC DV SSL CA 2 — the edge presents its own cert, so the claim holds"
+
+  - claim: "README:87 is the Windows note REQ-02 cites"
+    checked_with: "sed -n '81,90p' README.md"
+    evidence: "87 'Windows and macOS are untested. Rune supports both; nobody has run this build there.' (88 is the continuation)"
+
+  - claim: "every file:line in both plans resolves repo-relative"
+    checked_with: "test -f on each path; awk on each range"
+    evidence: |
+      publish.rs:42/52/57-59/113/123/154-205, mod.rs:63/108/267/272/304-320/341/344-362/350,
+      http.rs:43-57/95-99/120-129/125, request_log.rs:31/65-80/85/88/118-122, tunnel.rs:140/158/182-219/230/286/301/358-371,
+      lib.rs:23-27, activity.rs:31-43/50-70/74-95/100-113, sessions.rs:170/184/261, app.rs:72-73/101-108/145-146,
+      tools.rs:236/242/243-255/411-424/466, approval.rs:52/58/89-108, README.md:87, core/Cargo.toml:12-13.
+      All resolve. The wrong ones are named in F-7, F-12, F-13, F-15, F-16, F-17.
+
+# ============================================================== summary
+summary:
+  blockers: [F-1]
+  majors: [F-2, F-3, F-4, F-5, F-6, F-7, F-8]
+  minors: [F-9, F-10, F-11, F-12, F-13, F-14, F-15, F-16, F-17]
+  closed_this_round: [S2-01, S2-02, S2-03, S2-04, S2-05, S2-07]
+  carried_unfixed: [S2-06 -> F-9]
+  why_fail: |
+    One Blocker: §5's recorded measurement says the tunnel identity was deleted, and
+    the artifact of that run is still on disk with a complete identity. The claim the
+    task exists to make — "the old host is gone for good" — is not supported by this
+    machine, and a restart would revive nd5vkrzt3tdc.
+    Six Majors follow from the scope cut, not from the original design: the fail-closed
+    check is not wired to the route it protects (F-3), tools/list is claimed both in v1
+    and not (F-4), the remaining-tools list names tools that do not exist (F-5), the
+    acceptance check that certifies redaction can never pass (F-6), the title sink
+    points at the renderer instead of the store (F-7), and identity verification is
+    claimed with no mechanism (F-8).

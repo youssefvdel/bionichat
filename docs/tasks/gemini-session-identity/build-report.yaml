@@ -1,0 +1,71 @@
+agent: builder
+status: done
+summary: >-
+  Gemini's stateless `initialize` no longer mints a session per call. A live
+  incoming `mcp-session-id` is reused and echoed back; with no id at all the
+  hub groups by client identity (`client/gemini`), so one Gemini chat is one
+  visit with the Gemini logo. A `mcp headers:` diagnostic line now logs header
+  names plus only referer/origin/x-request-id values on initialize.
+files:
+  - path: crates/bionichat-core/src/hub/http.rs
+    change: >-
+      (A) post_mcp: the tombstone 404 stays first; session choice moved into a
+      new private `fn resolve_session(hub, headers, payload) -> (Option<String>,
+      Option<String>)` at line 173. Inside it, an `initialize` whose incoming
+      `mcp-session-id` is known (`hub.client_session(sid).is_some()`) returns
+      that id unchanged — no `open_client_session`, no `ensure_client_session` —
+      and the same id is echoed in the `Mcp-Session-Id` header (lines 196-199).
+      (B) otherwise `initialize` with no `x-openai-session` calls
+      `hub.ensure_client_session(format!("client/{key}"), display)` (line 214)
+      using the new `pub(super) fn stateless_identity(name, user_agent)` at line
+      239: name lowercased+trimmed; `"" | "mcp" | "unknown"` with a user-agent
+      containing `google` (case-insensitive) becomes key `gemini` / display
+      `Gemini`; any other name is both key and display; an empty name without
+      Google falls back to `unknown` so a visit never has a blank label.
+      `x-openai-session` behaviour is untouched. `post_mcp` no longer calls
+      `open_client_session`; the `mcp session minted:` line now prints only on
+      the mint path, not on reuse.
+  - path: crates/bionichat-core/src/hub/http.rs
+    change: >-
+      (C) inside the existing `if let Ok(peek)` log block, initialize-only
+      (lines 118-129): one line `mcp headers: <name,name,...>` listing every
+      request header NAME, then values for `referer`, `origin`, `x-request-id`
+      only. No other value is read, so authorization/cookie/x-goog-api-key can
+      never be printed.
+  - path: crates/bionichat-core/src/hub/tests/http.rs
+    change: >-
+      New test module (103 lines). Calls `post_mcp` directly with a HeaderMap
+      and a JSON body on a hub built by `Hub::new` with no store, so nothing
+      touches real $HOME. Three tests:
+      stateless_initialize_keeps_one_session_per_identity,
+      initialize_with_a_live_session_id_is_reused,
+      tombstoned_id_still_answers_404.
+  - path: crates/bionichat-core/src/hub/tests/mod.rs
+    change: "added `mod http;` to the test module list."
+commands:
+  - cmd: cargo check -p bionichat-core -p bionichat
+    exit: 0
+  - cmd: cargo test -p bionichat-core
+    exit: 0
+  - cmd: cargo test -p bionichat
+    exit: 0
+  - cmd: cargo clippy --workspace --all-targets -- -D warnings
+    exit: 0
+  - cmd: cargo build -p bionichat
+    exit: 0
+  - cmd: "mutation 1: `ensure_client_session(format!(\"client/{key}\"), display)` replaced by `open_client_session(display)`"
+    exit: 101
+  - cmd: "mutation 2: the live-id early return in resolve_session removed"
+    exit: 101
+evidence:
+  - "New tests, all ok: hub::tests::http::stateless_initialize_keeps_one_session_per_identity, hub::tests::http::initialize_with_a_live_session_id_is_reused, hub::tests::http::tombstoned_id_still_answers_404."
+  - "cargo test -p bionichat-core: 58 passed; 0 failed (was 55 before, +3)."
+  - "cargo test -p bionichat: project_picker 7 passed, ergonomics every_scene_meets_the_bar 1 passed, 0 failed."
+  - "Test 1 asserts the two responses carry the SAME mcp-session-id, hub.visits().len() == 1, and visits[0].client == \"Gemini\" — the exact string sidebar.rs::client_icon matches, so no icon branch was added."
+  - "Test 2 starts from hub.open_client_session(\"Gemini\") and asserts the response header equals that live id and visits().len() stays 1."
+  - "Test 3 deletes a session, sends initialize with its id, asserts 404 and visits() empty: the tombstone path is unchanged."
+  - "Mutation 1 (drop the identity key, mint random): stateless test FAILED, exit 101. Mutation 2 (drop the live-id reuse): reuse test FAILED, exit 101. Both reverted; http.rs byte-identical to the pre-mutation copy (diff -q clean)."
+  - "Clippy first failed with clippy::too_many_lines (114/100) on post_mcp; fixed by extracting resolve_session, then clippy::collapsible_if on the issued-header block; workspace clippy now exit 0."
+  - "No new dependency, no store/format change, no cargo fmt run."
+  - "Not exercised live: a real Gemini chat. The orchestrator runs the app; the next journal round should show `mcp headers:` on initialize and one `client/gemini` session per chat."
+reasons: []

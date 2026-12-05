@@ -21,6 +21,20 @@ pub struct Fs {
     base: Arc<PathBuf>,
 }
 
+/// A long document's text, cut at the character limit with a note saying so.
+fn truncate(text: &str, total: usize) -> String {
+    if total > MAX_PDF_CHARS {
+        format!(
+            "{}\n\n... (truncated: {} of {} characters shown)",
+            text.chars().take(MAX_PDF_CHARS).collect::<String>(),
+            MAX_PDF_CHARS,
+            total
+        )
+    } else {
+        text.trim().to_string()
+    }
+}
+
 impl Fs {
     /// Absolute paths pass through; anything else joins the base. `..` that
     /// would climb above the anchor is rejected.
@@ -191,7 +205,7 @@ impl Fs {
         vec![
             Tool::new(
                 "read",
-                "Read the contents of a file. Supports text files, images, PDFs and Office documents (.docx, .xlsx, .xls): an image (PNG, JPEG, GIF, WebP, BMP) is returned as an image block the model can look at, up to 8 MB. A PDF, Word document or Excel workbook is returned as its extracted text, so any client can read it. Each text line is prefixed by its 1-based line number as <line>: <content>; the prefix is for reference and is not part of the file content. Use offset and limit to read large files in sections. Prefer one larger read over many small slices, and use bash with grep to find specific content in large files.",
+                "Read the contents of a file. Supports text files, images, PDFs and Office documents (.docx, .xlsx, .xls): an image (PNG, JPEG, GIF, WebP, BMP) is returned as an image block the model can look at, up to 8 MB. A PDF, Word document or Excel workbook is returned as its extracted text, so any client can read it. Each text line is prefixed by its 1-based line number as <line>: <content>; the prefix is for reference and is not part of the file content. Use offset and limit to read large files in sections. Prefer one larger read over many small slices, and use bash with grep to find specific content in large files. A relative path resolves against this server's base directory (`system_info` reports it), or against the chat's project folder when the chat is attached to one. Any message that names the file gives the absolute path.",
                 schema(
                     json!({
                         "path": { "type": "string", "description": "File to read" },
@@ -204,7 +218,7 @@ impl Fs {
             .with_annotations(ToolAnnotations::new().read_only(true)),
             Tool::new(
                 "write",
-                "Writes a file to the local filesystem, overwriting if one exists. Missing parent directories are created automatically. Use this tool to create new files or overwrite existing files. For partial changes, use the edit tool instead.",
+                "Writes a file to the local filesystem, overwriting if one exists. Missing parent directories are created automatically. Use this tool to create new files or overwrite existing files. For partial changes, use the edit tool instead. A relative path resolves against this server's base directory (`system_info` reports it) or the chat's project folder, and the answer names the absolute path that was written.",
                 schema(
                     json!({
                         "path": { "type": "string", "description": "Path to the file to write to" },
@@ -215,7 +229,7 @@ impl Fs {
             ),
             Tool::new(
                 "edit",
-                "Performs exact string replacements in files. oldString must match the file exactly, including whitespace and indentation. When replaceAll is false, oldString must appear exactly once; otherwise the call fails and nothing is written.",
+                "Performs exact string replacements in files. oldString must match the file exactly, including whitespace and indentation. When replaceAll is false, oldString must appear exactly once; otherwise the call fails and nothing is written. A relative path resolves against this server's base directory (`system_info` reports it) or the chat's project folder, and the answer names the absolute path that was edited.",
                 schema(
                     json!({
                         "path": { "type": "string", "description": "File to edit" },
@@ -274,130 +288,138 @@ impl Fs {
             Ok(path) => path,
             Err(message) => return CallToolResult::error(vec![ContentBlock::text(message)]),
         };
-        // PDFs are read as text: the text layer comes out of the file itself,
-        // so any client can use it, including ones that never forward media.
+        // Every message below names where the read actually went: a relative
+        // path has a base, and the caller cannot see it.
+        let requested = path.display().to_string();
         if path
             .extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
         {
-            return match std::fs::read(&path) {
-                Ok(bytes) if !is_pdf(&path, &bytes) => CallToolResult::error(vec![
-                    ContentBlock::text(format!("`{requested}` does not look like a PDF")),
-                ]),
-                Ok(bytes) if bytes.len() > MAX_PDF_BYTES => CallToolResult::error(vec![
-                    ContentBlock::text(format!(
-                        "`{requested}` is {} bytes, larger than the {} byte PDF limit",
-                        bytes.len(),
-                        MAX_PDF_BYTES
-                    )),
-                ]),
-                Ok(bytes) => match pdf_extract::extract_text_from_mem(&bytes) {
-                    Ok(text) if text.trim().is_empty() => CallToolResult::success(vec![
-                        ContentBlock::text(format!(
-                            "`{requested}` is a PDF ({} bytes) with no text layer: every page is a scanned image. Nothing can be read from it as text.",
-                            bytes.len()
-                        )),
-                    ]),
-                    Ok(text) => {
-                        let total = text.chars().count();
-                        let body: String = if total > MAX_PDF_CHARS {
-                            format!(
-                                "{}\n\n... (truncated: {} of {} characters shown)",
-                                text.chars().take(MAX_PDF_CHARS).collect::<String>(),
-                                MAX_PDF_CHARS,
-                                total
-                            )
-                        } else {
-                            text.trim().to_string()
-                        };
-                        CallToolResult::success(vec![ContentBlock::text(format!(
-                            "`{requested}` is a PDF ({} bytes, {} characters of text)\n\n{body}",
-                            bytes.len(),
-                            total
-                        ))])
-                    }
-                    Err(error) => CallToolResult::error(vec![ContentBlock::text(format!(
-                        "`{requested}` could not be read as a PDF: {error}"
-                    ))]),
-                },
-                Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error}"))]),
-            };
+            return Self::read_pdf(&requested, &path);
         }
         let extension = path
             .extension()
             .and_then(|ext| ext.to_str())
             .map(|ext| ext.to_ascii_lowercase())
             .unwrap_or_default();
-
         if extension == "docx" || extension == "xlsx" || extension == "xls" {
-            let extracted = match std::fs::read(&path) {
-                Ok(bytes) if bytes.len() > MAX_PDF_BYTES => Err(format!(
-                    "`{requested}` is {} bytes, larger than the {} byte document limit",
+            return Self::read_document(&requested, &path, &extension);
+        }
+        if let Some(mime) = image_mime(&path) {
+            return Self::read_image(&requested, &path, mime);
+        }
+        Self::read_text(&requested, &path, offset, limit)
+    }
+
+    /// A PDF is read through its own text layer, so any client can use it,
+    /// including ones that never forward media.
+    fn read_pdf(requested: &str, path: &Path) -> CallToolResult {
+        match std::fs::read(path) {
+            Ok(bytes) if !is_pdf(path, &bytes) => CallToolResult::error(vec![
+                ContentBlock::text(format!("`{requested}` does not look like a PDF")),
+            ]),
+            Ok(bytes) if bytes.len() > MAX_PDF_BYTES => CallToolResult::error(vec![
+                ContentBlock::text(format!(
+                    "`{requested}` is {} bytes, larger than the {} byte PDF limit",
                     bytes.len(),
                     MAX_PDF_BYTES
                 )),
-                Ok(bytes) if extension == "docx" => docx_text(&bytes),
-                Ok(_) => xlsx_text(&path),
-                Err(error) => Err(error.to_string()),
-            };
-            return match extracted {
+            ]),
+            Ok(bytes) => match pdf_extract::extract_text_from_mem(&bytes) {
                 Ok(text) if text.trim().is_empty() => CallToolResult::success(vec![
-                    ContentBlock::text(format!("`{requested}` contains no text")),
+                    ContentBlock::text(format!(
+                        "`{requested}` is a PDF ({} bytes) with no text layer: every page is a scanned image. Nothing can be read from it as text.",
+                        bytes.len()
+                    )),
                 ]),
                 Ok(text) => {
                     let total = text.chars().count();
-                    let body: String = if total > MAX_PDF_CHARS {
-                        format!(
-                            "{}\n\n... (truncated: {} of {} characters shown)",
-                            text.chars().take(MAX_PDF_CHARS).collect::<String>(),
-                            MAX_PDF_CHARS,
-                            total
-                        )
-                    } else {
-                        text.trim().to_string()
-                    };
+                    let body = truncate(&text, total);
                     CallToolResult::success(vec![ContentBlock::text(format!(
-                        "`{requested}` is a {extension} document ({} characters of text)\n\n{body}",
+                        "`{requested}` is a PDF ({} bytes, {} characters of text)\n\n{body}",
+                        bytes.len(),
                         total
                     ))])
                 }
                 Err(error) => CallToolResult::error(vec![ContentBlock::text(format!(
-                    "`{requested}` could not be read: {error}"
+                    "`{requested}` could not be read as a PDF: {error}"
                 ))]),
-            };
+            },
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error}"))]),
         }
+    }
 
-        if let Some(mime) = image_mime(&path) {
-            return match std::fs::read(&path) {
-                Ok(bytes) if bytes.len() > MAX_IMAGE_BYTES => CallToolResult::error(vec![
-                    ContentBlock::text(format!(
-                        "`{requested}` is {} bytes, larger than the {} byte image limit",
-                        bytes.len(),
-                        MAX_IMAGE_BYTES
-                    )),
-                ]),
-                Ok(bytes) => {
-                    use base64::Engine as _;
-                    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                    // The image goes first: several chat clients render only
-                    // the first block of a tool result, and an image the model
-                    // cannot see is useless. The hub appends its clock to the
-                    // text block that follows.
-                    CallToolResult::success(vec![
-                        ContentBlock::image(encoded, mime),
-                        ContentBlock::text(format!(
-                            "{requested} (image, {mime}, {} bytes)",
-                            bytes.len()
-                        )),
-                    ])
-                }
-                Err(error) => {
-                    CallToolResult::error(vec![ContentBlock::text(format!("{error}"))])
-                }
-            };
+    /// `docx` and `xlsx` are read as text too: the archive's text is what a
+    /// model can use, and the reader is local.
+    fn read_document(requested: &str, path: &Path, extension: &str) -> CallToolResult {
+        let extracted = match std::fs::read(path) {
+            Ok(bytes) if bytes.len() > MAX_PDF_BYTES => Err(format!(
+                "`{requested}` is {} bytes, larger than the {} byte document limit",
+                bytes.len(),
+                MAX_PDF_BYTES
+            )),
+            Ok(bytes) if extension == "docx" => docx_text(&bytes),
+            Ok(_) => xlsx_text(path),
+            Err(error) => Err(error.to_string()),
+        };
+        match extracted {
+            Ok(text) if text.trim().is_empty() => CallToolResult::success(vec![
+                ContentBlock::text(format!("`{requested}` contains no text")),
+            ]),
+            Ok(text) => {
+                let total = text.chars().count();
+                let body = truncate(&text, total);
+                CallToolResult::success(vec![ContentBlock::text(format!(
+                    "`{requested}` is a {extension} document ({} characters of text)\n\n{body}",
+                    total
+                ))])
+            }
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!(
+                "`{requested}` could not be read: {error}"
+            ))]),
         }
-        match std::fs::read(&path) {
+    }
+
+    /// An image goes first as an image block, with a text line after it: some
+    /// clients render only the first block, and an image the model cannot see
+    /// is useless.
+    fn read_image(requested: &str, path: &Path, mime: &str) -> CallToolResult {
+        match std::fs::read(path) {
+            Ok(bytes) if bytes.len() > MAX_IMAGE_BYTES => CallToolResult::error(vec![
+                ContentBlock::text(format!(
+                    "`{requested}` is {} bytes, larger than the {} byte image limit",
+                    bytes.len(),
+                    MAX_IMAGE_BYTES
+                )),
+            ]),
+            Ok(bytes) => {
+                use base64::Engine as _;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                // The image goes first: several chat clients render only the
+                // first block of a tool result, and an image the model cannot
+                // see is useless. The hub appends its clock to the text block
+                // that follows.
+                CallToolResult::success(vec![
+                    ContentBlock::image(encoded, mime),
+                    ContentBlock::text(format!(
+                        "{requested} (image, {mime}, {} bytes)",
+                        bytes.len()
+                    )),
+                ])
+            }
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error}"))]),
+        }
+    }
+
+    /// A text file as numbered lines inside the requested window.
+    fn read_text(
+        requested: &str,
+        path: &Path,
+        offset: usize,
+        limit: usize,
+    ) -> CallToolResult {
+        match std::fs::read(path) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => {
                     let total = text.lines().count();
@@ -417,7 +439,9 @@ impl Fs {
                     "`{requested}` is not UTF-8 text"
                 ))]),
             },
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error}"))]),
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!(
+                "`{requested}`: {error}"
+            ))]),
         }
     }
 
@@ -434,6 +458,9 @@ impl Fs {
             Ok(path) => path,
             Err(message) => return CallToolResult::error(vec![ContentBlock::text(message)]),
         };
+        // `wrote N bytes to <absolute path>`: the caller has to be able to open
+        // it without guessing which directory the base was.
+        let requested = path.display().to_string();
         if path.is_dir() {
             return CallToolResult::error(vec![ContentBlock::text(format!(
                 "`{requested}` is a directory"
@@ -444,7 +471,7 @@ impl Fs {
             && let Err(error) = std::fs::create_dir_all(parent)
         {
             return CallToolResult::error(vec![ContentBlock::text(format!(
-                "cannot create parent: {error}"
+                "cannot create the parent of `{requested}`: {error}"
             ))]);
         }
         match std::fs::write(&path, &content) {
@@ -452,7 +479,9 @@ impl Fs {
                 "wrote {} bytes to `{requested}`",
                 content.len()
             ))]),
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error}"))]),
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!(
+                "cannot write `{requested}`: {error}"
+            ))]),
         }
     }
 
@@ -482,9 +511,14 @@ impl Fs {
             Ok(path) => path,
             Err(message) => return CallToolResult::error(vec![ContentBlock::text(message)]),
         };
+        let requested = path.display().to_string();
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(error) => return CallToolResult::error(vec![ContentBlock::text(format!("{error}"))]),
+            Err(error) => {
+                return CallToolResult::error(vec![ContentBlock::text(format!(
+                    "cannot read `{requested}`: {error}"
+                ))]);
+            }
         };
         let matches = text.matches(old.as_str()).count();
         if matches == 0 {
@@ -503,54 +537,12 @@ impl Fs {
                 "replaced {matches} occurrence{} in `{requested}`",
                 if matches == 1 { "" } else { "s" }
             ))]),
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error}"))]),
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!(
+                "cannot write `{requested}`: {error}"
+            ))]),
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    /// A .docx is a zip with word/document.xml inside; build the smallest real one.
-    fn docx(body: &str) -> Vec<u8> {
-        let mut buffer = std::io::Cursor::new(Vec::new());
-        {
-            let mut writer = zip::ZipWriter::new(&mut buffer);
-            let options: zip::write::SimpleFileOptions = Default::default();
-            writer.start_file("word/document.xml", options).unwrap();
-            writer
-                .write_all(format!("<w:document><w:body>{body}</w:body></w:document>").as_bytes())
-                .unwrap();
-            writer.finish().unwrap();
-        }
-        buffer.into_inner()
-    }
-
-    #[test]
-    fn docx_keeps_paragraphs_and_tabs() {
-        let bytes = docx(
-            "<w:p><w:r><w:t>First line</w:t></w:r></w:p>\
-             <w:p><w:r><w:t>Module</w:t></w:r><w:r><w:tab/><w:t>Marks</w:t></w:r></w:p>",
-        );
-        let text = docx_text(&bytes).expect("a real docx must read");
-        assert!(text.contains("First line"));
-        assert!(text.contains("Module\tMarks"), "tab must survive: {text:?}");
-        assert_eq!(text.matches('\n').count(), 2, "one line per paragraph");
-    }
-
-    #[test]
-    fn encrypted_or_renamed_doc_is_named_as_such() {
-        let mut ole = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-        ole.extend_from_slice(&[0u8; 64]);
-        let error = docx_text(&ole).unwrap_err();
-        assert!(error.contains("password protected"), "{error}");
-    }
-
-    #[test]
-    fn a_pdf_named_docx_is_not_read_as_text() {
-        let error = docx_text(b"%PDF-1.7 not a zip at all").unwrap_err();
-        assert!(error.contains("zip") || error.contains("archive"), "{error}");
-    }
-}
+mod tests;

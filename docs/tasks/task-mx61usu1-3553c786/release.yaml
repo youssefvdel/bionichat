@@ -1,0 +1,6 @@
+version: "0.1.0"
+commit: "4dc21a78105267757f27fa8b75bf3f2985f8b576"
+stop_metric: "0 of 7 acceptance checks failing; stop the rollout on the first non-zero exit"
+canary_criterion: "the armed URL carrying the 64-hex path secret answers 200 and the bare /mcp answers 404 on 3 of 3 probes within 8 s, with 0 occurrences of the secret in requests.jsonl"
+rollback: "git reset --hard 043bcf4d77ec1919b67c9da937a1b655f6ea712f"
+commander: "Youssef"

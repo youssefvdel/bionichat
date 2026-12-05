@@ -1,13 +1,20 @@
 [package]
 name = "core"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 
 [dependencies]
+# The server implementation lives in the library, because the app serves these
+# same tools from its own executable (`bionichat --mcp-core`). This binary is
+# the standalone entry point the hub's tests spawn.
+bionichat-core = { path = "../../crates/bionichat-core" }
 bash = { path = "../bash" }
 fs = { path = "../fs" }
 skill = { path = "../skill" }
 rmcp = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+
+[lints]
+workspace = true

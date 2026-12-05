@@ -1,0 +1,61 @@
+task: access-revoke
+owner: orchestrator
+status: round-6 (v1 narrowed to the credential; the tunnel Stop is P1)
+goal: "The public MCP URL carries a 256-bit secret that one press can replace, and the app never writes that secret into its own logs or titles."
+why: >
+  `Hub::with_token` arms a path secret, compares in constant time and closes the bare `/mcp`
+  route; nothing calls it, so the tunnel URL alone is `bash` on this machine.
+users: ["Youssef, whose machine runs the tools"]
+non_goals:
+  - "OAuth 2.1 / protected-resource metadata: the MCP spec makes authorization OPTIONAL and its 401 MUST is scoped to OAuth tokens."
+  - "Stopping the tunnel (provider DELETE). Measured 2026-12-01: `--revoke` collides with the app's helper lock and exits 3, and the identity survived a 'successful' run — docs/tasks/access-revoke/probe.md. P1."
+  - "Per-device secrets, rotation history, approvals, tool-output redaction."
+requirements:
+  - id: REQ-01
+    text: "A 256-bit secret is armed before the server listens. `/s/<secret>/mcp` is the only MCP entry. `/mcp` decides per request (no build-time snapshot): it answers 404 whenever a secret or a public URL exists, and only the unarmed, unpublished hub serves it."
+  - id: REQ-02
+    text: "The secret lives in `access.json`. Unix: the file is created 0600 and the rename replaces any older 0644 file whole. Windows: no mode exists; it relies on the `%LOCALAPPDATA%\\bionichat` ACL, unverified because the Windows build is untested (README:87)."
+  - id: REQ-03
+    text: "`rotate` mints and saves the new secret BEFORE the live value changes. A save error returns Err and leaves the old secret live."
+  - id: REQ-04
+    text: "Rotation clears the published-image ring, so every image token minted before it answers 404 afterwards."
+  - id: REQ-05
+    text: "One control, named by effect: 'New link (the old one dies)'. The old path 404s on the next request; connected clients stop until they get the new URL. The card says so before the press."
+  - id: REQ-06
+    text: "The app never writes the secret into its own logs or text: request log path, headers (all values, `referer`/`origin` included) and body, plain or percent-encoded; the printed initialize line; session titles; and the `arguments` map stored beside them (redacted in `note()` before the entry exists). Stated limit: a tool *result* that contains the secret (the client ran `cat access.json`) is stored verbatim in `activity.jsonl` and in background job logs; redacting results is P1, and rotation is the remedy."
+  - id: REQ-07
+    text: "No rate limiter, no 429. Wrong-secret attempts (guarded mismatches and bare `/mcp` hits while armed or published) are counted monotonically and shown as a page row plus at most one activity line per minute carrying the delta, written by the window's poll; a headless run keeps the count in memory and writes no row. A correct secret is never refused. The counter cannot see a holder of the current link, and says so on the page."
+  - id: REQ-08
+    text: "The window always shows the URL that works (`/s/<secret>/mcp`), masked. The headless binary prints it only when `BIONICHAT_PRINT_URL=1`, so a journal or a scrollback never captures the credential by default."
+  - id: REQ-10
+    text: "Every file in the state dir is 0600 on unix, not only `access.json`: `activity.jsonl`, `sessions.json`, `projects.json`, `deleted-sessions.json` and `tunnel.log` hold tool arguments, titles and hostnames, and today they are 0664. They are written through `write_atomic_private`; the activity append opens with `mode(0600)`."
+acceptance:
+  - "core test, real listener: `/mcp` → 404, `/s/wrong/mcp` → 404, `/s/<right>/mcp` → 200, `/s//mcp` → 404"
+  - "core test: no secret + public URL refuses; `/healthz` answers 200"
+  - "core test: access.json round-trips; 0600 after a save over a pre-existing 0644 (unix); corrupt file mints fresh"
+  - "core test: rotate clears images — an image token minted before rotation answers 404 after"
+  - "core test: rotate with a failing store returns Err and leaves the old secret live"
+  - "core test: redaction — secret in path, header, body and referer leaves no occurrence in the log line; a title never contains it"
+  - "core test: counter writes one `hub/link` row per minute and keeps the count when the write fails"
+  - "core test: every state file (`activity.jsonl`, `sessions.json`, `projects.json`, `deleted-sessions.json`, `tunnel.log`) is created 0600 on unix"
+  - "live, under `set -e`: the copied URL answers 200; the bare route 404; after rotate the old URL 404s and the new one answers 200"
+  - "live: `rg -lF` over the store excluding `access.json`, `access.tmp` and `activity.jsonl` (the three exclusions are each explained in plan §9) prints nothing"
+  - "cargo test -p bionichat-core, -p bionichat, clippy -D warnings, build: all 0"
+constraints:
+  - "No new runtime dependency. A dev-dependency already in Cargo.lock (`tower`) only if the router test needs it."
+  - "The secret never appears in the logs the app writes about the link (request log, the printed line, titles, the `arguments` beside them), in a fixture, or in a tree dump; fixtures use `\"0\"*64`. Tool **results** are the stated limit, not an exception to be hidden."
+  - "Rotation is irreversible: the old secret is never stored again."
+  - "Windows: `mode 0600` does not exist; the ACL is the only protection."
+risks:
+  - id: R1
+    risk: "Arming breaks clients the user already connected"
+    mitigation: "Copy hands over the working URL; the card says the old one is dead"
+  - id: R2
+    risk: "Revoke is not eviction: a client that already ran `bash` can persist"
+    mitigation: "The card says revoke ends the credential, not the machine"
+  - id: R3
+    risk: "A leak of the current link shows no local signal"
+    mitigation: "Stated plainly in UI and plan; per-visit last-used + fingerprint is P1"
+  - id: R4
+    risk: "If the secret is lost, the app cannot talk to itself"
+    mitigation: "The secret is on disk, 0600; a corrupt file mints a fresh one and the window shows the new link"

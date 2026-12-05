@@ -1,0 +1,68 @@
+agent: builder
+status: done
+summary: >-
+  A client that keeps the session id it is handed now gets a fresh id per
+  `initialize`, so two Claude chats no longer collapse into one visit.
+  Gemini and anonymous keep the shared identity id (`client/gemini`,
+  `client/anonymous`) because Gemini re-initializes before every call. The
+  `x-openai-session` branches, the ghost guard and the tombstone 404 are
+  byte-identical to before.
+files:
+  - path: crates/bionichat-core/src/hub/http.rs
+    change: >-
+      resolve_session, the `None =>` arm of the `is_initialize` match (line
+      218): was an unconditional
+      `hub.ensure_client_session(format!("client/{key}"), display)`. Now the
+      `(key, display)` pair is matched with
+      `matches!(key.as_str(), "gemini" | "anonymous")` — those two keep
+      `ensure_client_session(format!("client/{key}"), display)`, every other
+      key (claude, opencode, a chatgpt `initialize` with no openai header, and
+      any future named client) calls `hub.open_client_session(display)` and
+      gets a random 24-hex id echoed back in `mcp-session-id`. Replaced the old
+      "stateless clients share one session" comment with the measured rule:
+      id-keeping clients keep chats apart, re-initializing clients must share.
+      No other line in the function changed.
+  - path: crates/bionichat-core/src/hub/tests/http.rs
+    change: >-
+      Two new async tests.
+      `claude_opens_a_fresh_session_per_initialize`: two `initialize` calls, no
+      `mcp-session-id`, `clientInfo.name = "claude-ai"`, UA `Claude-User` —
+      asserts the two returned ids differ, `hub.visits()` has 2 rows, and each
+      minted id resolves to a visit whose `client == "Claude"`.
+      `gemini_reinitializing_keeps_one_session`: two `initialize` calls,
+      `clientInfo.name = "Gemini"`, UA `Google` — asserts the same id twice and
+      `hub.visits().len() == 1`.
+      Also reformatted this file to rustfmt shape: rustfmt has no
+      rustfmt.toml to widen it, so 5 pre-existing blocks (lines 58/66/69/158/196
+      before wrapping) and the new tests were wrapped to the default
+      array/assert widths. Whitespace only, no assertion text or logic changed.
+commands:
+  - cmd: "cargo check -p bionichat-core -p bionichat"
+    exit: 0
+  - cmd: "cargo test -p bionichat-core"
+    exit: 0
+  - cmd: "cargo test -p bionichat"
+    exit: 0
+  - cmd: "cargo clippy --workspace --all-targets -- -D warnings"
+    exit: 0
+  - cmd: "rustfmt --edition 2024 --check crates/bionichat-core/src/hub/http.rs crates/bionichat-core/src/hub/tests/http.rs"
+    exit: 0
+  - cmd: "mutation 1: None arm reverted to the old unconditional ensure_client_session(format!(\"client/{key}\"))"
+    exit: 101
+  - cmd: "mutation 2: gemini dropped from the shared-id match, so every key mints"
+    exit: 101
+evidence:
+  - "cargo test -p bionichat-core: 66 passed, 0 failed, 0 ignored (lib), plus 2 empty integration targets at 0 passed."
+  - "New tests green: hub::tests::http::claude_opens_a_fresh_session_per_initialize ... ok, hub::tests::http::gemini_reinitializing_keeps_one_session ... ok."
+  - "Existing guards still green in the same run: hub::tests::http::unknown_session_id_opens_the_visit_it_names (ghost guard), stateless_identity_names_known_clients_and_anonymous_for_the_rest (normalization), tombstoned_id_still_answers_404, initialize_with_a_live_session_id_is_reused, stateless_initialize_keeps_one_session_per_identity (mcp + Google still one gemini visit), chatgpt_keeps_one_name_across_client_info_values."
+  - "cargo test -p bionichat: 9 passed 0 failed (project_picker), integration target 1 passed 0 failed in 3.53s."
+  - "Mutation 1 (restore today's behaviour) made claude_opens_a_fresh_session_per_initialize FAIL at tests/http.rs:83 `assert_eq!` left != right, exit 101 — the new test reddens on the old code, so it is not decoration."
+  - "Mutation 2 (gemini mints instead of sharing) made gemini_reinitializing_keeps_one_session FAIL at the id equality assert, exit 101. Note: the gemini test passes on the old code too — it is a regression guard, not a discriminator; the identity-id sharing it protects is unchanged behaviour."
+  - "After each mutation http.rs was restored from a copy; final `cargo check` + full `cargo test` + clippy were re-run on the restored file, all exit 0."
+  - "rustfmt: http.rs passed unchanged (exit 0). tests/http.rs failed --check because the file predates this task and was never at default widths; I ran rustfmt on that one file only (not `cargo fmt`) and diffed pre/post: 5 rewrap hunks, zero logic lines changed."
+  - "Blast radius checked by grep: `client/` is read in only two places — session_view.rs::chat_label (row label only, takes the raw id's first 6 chars for minted sessions, unchanged) and the ghost-guard test's literal `client/anthropic/claudeai`. No code depended on `client/claude` or `client/opencode` existing."
+  - "No new dependency, no store/format change, app not restarted, no commit or push."
+reasons: []
+skips:
+  - "No test for the `anonymous` shared session: it is unchanged behaviour and already covered by the identity table test; adding it would only restate today's code."
+  - "No live check against a real Claude chat (needs the app, which the orchestrator owns). The next request-log round should show two Claude chats as two visits."

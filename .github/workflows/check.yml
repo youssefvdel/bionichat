@@ -23,6 +23,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # The split gate first: it is one `find` and it fails in a second, so a
+      # 900-line file never reaches a reviewer.
+      - name: File size
+        run: bash scripts/check-file-size.sh
+
+      # The lint gate: zero warnings, and the shape rules CONSTRAINTS.md sets
+      # (function length, parameter count, type complexity).
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       # The hub and the tool servers have no GPU or windowing dependency, so
       # they build and test on a bare runner. This is the contract that keeps
       # `bionichat-core` shell-free: if it ever needs a display, this job fails.

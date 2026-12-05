@@ -1,0 +1,284 @@
+reviewer: design
+round: 2
+verdict: fail
+closed: [D-01, D-02, D-05, D-06, D-07, D-08, D-09]
+open: [D-03, D-04, D2-01, D2-02]
+
+round1:
+  D-01:
+    status: resolved
+    proof: >
+      contract.yaml REQ-07 line 27 "There is no rate limiter and no 429 … a correct secret is
+      never refused"; security-posture plan §2 line 37 "rate limiting — **removed from the plan**:
+      global, fail-closed, one peer = kill switch | design D-01"; §5 lines 99-100 restates the
+      kill criterion; access plan §11 lines 188-190 keeps it skipped; the acceptance list
+      (contract lines 30-39) has no 429 bullet.  The brake is gone.
+    note: "the replacement control is unanswered — see D2-02."
+
+  D-02:
+    status: resolved
+    proof: >
+      contract REQ-04 line 21 + acceptance line 33 ("rotate_secret clears images — an image token
+      minted before rotation answers 404 after"); plan §5 line 102 "image ring cleared", line 108
+      "hub.clear_images()".  The mechanism is right and the ring is the only artifact: images live
+      in memory (`PublishedImage` in a `VecDeque`, publish.rs:13-19, mod.rs:108) and no base64
+      reaches disk — `rg -c image/png ~/.local/share/bionichat/activity.jsonl` today: no match, 32K
+      file.  The other two public routes cannot be revoked and should not be: `/logo*` and
+      `/favicon.ico` are static branding a connector icon needs (publish.rs:70-76 — Google rejects
+      `data:` icons), and they carry no data.  Residual: the API name and the Stop-path test —
+      D2-04.
+  D-03:
+    status: not resolved
+    proof: >
+      Naming is fixed (§7 lines 136-141 "New link (the old one dies)", Tunnel on/off, "Stop the
+      tunnel"), but contract REQ-05 line 23 now requires "Restarting the app also re-provisions a
+      new hostname — that is stated in the UI, not hidden", and §7 has no such line while §5
+      line 109 says only "a restart cannot revive the old host" — which reads as "stopped stays
+      stopped".  The Tunnel row also has no state source (§4 line 96 adds only `secret` to
+      `Polled`), so it must silently derive from `hub.public_url()`, a cache set once and cleared
+      only by an explicit action (crates/bionichat/src/main.rs:73-74; state.rs poll line 94) — a
+      crashed helper leaves the row reading "on" while the host is unreachable.  Kept open.
+  D-04:
+    status: not resolved
+    proof: >
+      The residual-risk paragraph landed (access plan §12 lines 192-196) and the approval prompt is
+      now named as the only blast-radius control (security plan §3 line 66).  The *bound* did not
+      land: OPEN-1 (lines 54-60) is the one control claimed to bound a leak "today", and as
+      specified it changes nothing on this machine — see D2-01.  Also §12's claim that the
+      detection line is "the only signal" is false — see D2-02.
+  D-05:
+    status: resolved
+    proof: >
+      security-posture plan §3 P1.3 lines 69-72: the 19 `.expect` in `hub/sessions.rs` replaced with
+      `unwrap_or_else(|p| p.into_inner())` plus the malformed-`initialize`/`tools/call` test through
+      the HTTP edge that D-05 asked for, and it is ordered above the per-device work.
+  D-06:
+    status: resolved
+    proof: >
+      security-posture plan §3 P1 lines 64-73: 1 approval, 2 credential deny-list, 3 poisoned
+      locks, 4 per-device secrets "deferred from the access contract", which matches non_goals
+      line 11 ("Per-device secrets … in v1").
+  D-07:
+    status: resolved
+    proof: >
+      plan §2 line 48 = `{ "version": 1, "secret": "<64 lowercase hex>", "created": … }`; §11
+      line 189 skips "rotation history"; revision table line 10 "R-05/D-07 … dropped".
+  D-08:
+    status: resolved
+    proof: >
+      plan §6 lines 116-132: one `redact` applied to path, all headers, body, the initialize
+      `referer`/`origin`, activity args/results, session titles and the tunnel log, with a four-
+      vector test.  Acceptance coverage is thinner than the claim — D2-05.
+  D-09:
+    status: resolved
+    proof: >
+      contract REQ-01 line 15 "… and is refused outright once a public URL exists (fail closed, not
+      fail open)"; acceptance line 31 is exactly the missing case — a real listener with no public
+      URL: `/mcp` → 404, `/s/<right>/mcp` → 200.  Contract and plan now say one thing.
+
+findings:
+  - id: D-03
+    severity: Major
+    where: >
+      docs/tasks/access-revoke/plan.md §5 lines 105-110 (esp. line 109 "so a restart cannot revive
+      the old host" and line 110 "TunnelManager::start(port, &secret)") and §7 lines 136-141;
+      against contract.yaml REQ-05 line 23; source crates/bionichat-core/src/tunnel.rs:165 (info),
+      :230 (`pub async fn start(&self, hub_port: u16)`), :190-199 (revoke burns the identity)
+    problem: >
+      Three parts. (1) The restart truth the contract now demands is absent from the UI spec: §7's
+      table has no line saying that stopping is not permanent — "Bring it back, or restarting the
+      app, gives a *new* address; the old one stays dead".  §5's "a restart cannot revive the old
+      host" is true and still misleads: it answers a different question than the one the reader
+      has. (2) The Tunnel row has no data source.  §4 adds only `secret` to `Polled`; the obvious
+      source, `hub.public_url()`, is a cache set once at start and cleared only by an explicit
+      action, so a helper that dies on its own leaves the row reading "on" — the one row whose job
+      is to answer "am I exposed?" is the one that can lie. (3) Line 110 calls
+      `TunnelManager::start(port, &secret)`; the real signature is `start(&self, hub_port: u16)` —
+      no secret, because the hub already holds it.
+    fix: >
+      In §7 add a fixed line under the Tunnel row: "Stopping is not permanent: 'Bring it back', or
+      restarting the app, gives a new address. The old one stays dead."  Add `tunnel: (status,
+      public_url)` to `Polled`, fed from `TUNNEL.get().map(|m| m.info())` (tunnel.rs:165), and
+      drive the row from that instead of from `hub.public_url()`.  Fix line 110 to
+      `TUNNEL.get()?.start(8787).await` + `hub.set_public_url(info.public_url)`.  Add one
+      acceptance id: "Stop, then restart the app → the Link row shows a different host than before
+      and the pre-Stop URL is 404".
+
+  - id: D2-01
+    severity: Major
+    where: >
+      docs/tasks/security-posture/plan.md §"OPEN-1" lines 54-60 ("It shrinks a leaked link from
+      'remote shell' to 'read-only tools' today", "Recommendation: yes"); against
+      crates/bionichat-core/src/app.rs:101-108 (`or_insert(Decision::Allow)`), app.rs:132-133 (the
+      registry is saved every run), crates/bionichat-core/src/registry.rs:47-53 (no `Block`
+      variant), hub/tools.rs:187-214 (`tools_union` does not filter Deny), tools.rs:412
+    problem: >
+      As written it is a foot-gun, not a gain, for four measured reasons. (1) No-op on the only
+      machine that matters: `default_policies` uses `or_insert`, and `prepare` saves the registry on
+      every run, so every past run wrote an explicit decision.  Measured today on this box:
+      `~/.local/share/bionichat/registry.json` → `{'core__bash': 'allow', 'core__edit': 'allow',
+      'core__write': 'allow'}`.  Flipping the default to `Deny` therefore changes nothing except a
+      fresh state dir, while the roadmap records the blast radius as bounded "today". (2) The
+      residual it does not name: `read`/`glob`/`grep` stay allowed by default with no path bound
+      (policy.rs:38,82) and the credential deny-list is P1.2, i.e. later — so a leaked link still
+      reads `~/.ssh/id_*`, `~/.env` and `~/.config/opencode`, which is most of what the shell was
+      for. (3) The wording names a variant that does not exist: `Decision` is
+      `Allow | Ask | Deny`; "Block" is UI language (settings/servers.rs:56). (4) Denied tools stay
+      advertised — `tools_union` lists every tool regardless of policy — so a leaked client's model
+      keeps calling `bash` and gets "denied by policy", which is also what the owner's own clients
+      will do, with no explanation on the page.
+    fix: >
+      Either make it real or drop it.  Real: in `prepare`, after `default_policies`, migrate
+      `core__bash/write/edit` Allow→Deny once (marker in `prefs.json` or a registry `version`
+      bump), ship P1.2's deny-list in the same change so `read` is not an unbounded credential
+      reader, filter `Decision::Deny` out of `tools_union`, and say `Deny` not `Block`.  Then one
+      sentence in §1: "with OPEN-1 taken, a leaked link is read-only *within the allowed roots*;
+      it is not harmless."  Keep the kill criterion at lines 103-104 as the reversal trigger and
+      name the reversal as a migration step, not a memory.
+
+  - id: D2-02
+    severity: Major
+    where: >
+      contract.yaml REQ-07 line 27 and access plan §12 lines 192-196 ("the detection line in the
+      activity feed is the only signal"); nothing in plan.md §5-§7 builds it;
+      crates/bionichat-core/src/hub/activity.rs:30-45 (`ActivityEntry` requires `server`, `tool`,
+      `status`); hub/publish.rs:52-70 (a correct secret matches → no counter moves);
+      hub/mod.rs:359 (bare `/mcp` while armed answers 404 with no counter hook)
+    problem: >
+      The direction is right — detection instead of prevention — but the control as specified is
+      both unbuildable and pointed at the wrong leak. (a) It cannot fire for the leak §12 says it
+      detects: a leaked *current* secret authenticates, so nothing is counted; the only case
+      counted is a client still holding a *rotated* secret — a leak you already know about. §12's
+      "the detection line … is the only signal" is therefore false, and it is the sentence the
+      whole residual-risk story rests on. (b) No shape to build: no field or owner, no window, no
+      reset rule (every rotate guarantees a burst of retries from existing clients, which will
+      dominate the count and train the reader to ignore it), and no row shape — `ActivityEntry`
+      requires `server`, `tool` and `status`, none of which a rejected HTTP request has, so "an
+      activity line" needs a new entry kind or its own file, which the plan never names. (c) No
+      acceptance bullet and no UI row, so §7 cannot render it and no test can catch it. (d)
+      Wrong-secret hits on the bare `/mcp` route while armed are not counted at all.
+    fix: >
+      Add §5.5 with the exact shape: `wrong_secret: Mutex<{ count: u64, first: String,
+      last: String, rotate_watermark: u64 }>` on `Hub`; increment in `post_mcp_guarded` on
+      mismatch and in `not_found` for bare `/mcp` while armed; never reset by rotate — record the
+      watermark so the row reads "N dead-secret requests, M since the last New link"; give
+      `ActivityEntry` a `kind: Option<String>` (or a separate `link.jsonl`) so a `link` row needs no
+      `tool`; add the UI row and one acceptance bullet: "core test: 3 wrong-secret POSTs → exactly
+      one feed row reading 3".  Rewrite §12 to say the honest thing: "a leak of the current link
+      produces no local signal — only the vendor's log shows it; that is why revoke is manual and
+      why the detection line only helps after a rotate, when the leaked holder keeps trying."
+
+  - id: D2-03
+    severity: Minor
+    where: >
+      docs/tasks/access-revoke/plan.md §3 lines 78-84 (`return !self.public_base().is_some();`)
+      and §4 line 90; source crates/bionichat-core/src/hub/publish.rs:105-120,
+      crates/bionichat-core/src/hub/mod.rs:344-349, crates/bionichat/src/main.rs:41,60,139-161
+    problem: >
+      `public_base()` does not exist; the accessor is `pub fn public_url(&self) -> Option<String>`
+      (publish.rs:113).  The guard is also unreachable in production: both entry points call
+      `app::prepare` (core main.rs:26, app main.rs:41) and `Access::load` mints rather than fails
+      (§2), so `token` is always `Some` before `serve()` snapshots `armed` (mod.rs:344-349) — the
+      invariant lives at a call site, not in the type.  The three startup orders asked about are
+      safe today, with evidence: before the URL is known `public_url` is `None` → the guard returns
+      true; after Stop it is cleared → true; and a `--tree` run never constructs a hub at all
+      (`measuring` picks `State::default` and skips the `feed` thread, main.rs:139-161), so
+      `token_matches` is unreachable there.  Two live risks remain: `set_public_url(Some(_))`
+      happily sets a public URL on an unarmed hub (publish.rs:105-112), and §4's `Access::load(&state)?`
+      makes an unwritable state dir kill the whole window ("hub not started", main.rs:47-49) rather
+      than leaving a local-only hub.
+    fix: >
+      Use `self.public_url().is_none()`.  Move the guarantee to the setter: `set_public_url(Some(_))`
+      returns `Err`/logs and keeps the hub off the public edge when `token` is `None`.  State the
+      save-failure behaviour in §2 in one line: "if `access.json` cannot be written, the app starts
+      with no tunnel and says so" — or keep the current refuse-to-start and say that instead.
+
+  - id: D2-04
+    severity: Minor
+    where: >
+      docs/tasks/access-revoke/plan.md §5 line 108 (`hub.clear_images()`) vs §3 lines 66-74 (the
+      exact API list); contract acceptance line 33 vs REQ-05 line 23
+    problem: >
+      `clear_images` exists nowhere in the tree and is missing from §3's "exact" API block, so the
+      Stop path calls a method the plan never defines; and the acceptance proves only the rotate
+      path, while REQ-05 also requires clearing on Stop.  The ring itself is the complete artifact:
+      images are in memory only and no base64 reaches disk (measured: no `image/png` in the live
+      32K `activity.jsonl`), so one `clear()` on both paths really does end every image URL.
+    fix: >
+      Add `pub fn clear_images(&self)` to §3 with the same poison-safe lock as `published_image`
+      (publish.rs:197-206), call it from `rotate_secret` and the Stop handler, and add the
+      acceptance bullet "core test: stop clears images — an image token minted before Stop answers
+      404".
+
+  - id: D2-05
+    severity: Minor
+    where: >
+      docs/tasks/access-revoke/plan.md §6 lines 131-132 ("a request carrying the secret … leaves no
+      occurrence in any of the six sinks") vs contract.yaml acceptance line 35
+    problem: >
+      The acceptance checks three sinks (log line, printed referer, activity row) and the plan claims
+      six: session titles and `tunnel.log` are never asserted, and the `redact` rule names only
+      `/s/<segment>/` and `token=<value>` — not percent-encoded (`%2F`) or JSON-escaped (`\/`)
+      forms, which is exactly how a URL shows up in a body or a Referer.
+    fix: >
+      Six asserts, one per sink, plus the `%2F`/`\/` variants in the same test.  If a sink cannot be
+      driven by a test, say so in §6 rather than counting it as covered.
+
+  - id: D2-06
+    severity: Minor
+    where: >
+      docs/tasks/access-revoke/plan.md §4 lines 92-93 (`/healthz` inside `router()`);
+      crates/bionichat-core/src/hub/mod.rs:366-378 (the `capture` layer wraps every route)
+    problem: >
+      `/healthz` is added to the router inside the `capture` layer, so every provider probe is
+      written to `requests.jsonl` with its headers, and the route answers any holder of the random
+      hostname.  That is a cheap liveness oracle on the public edge and log inflation in the very
+      file the redaction acceptance reads.  (The route itself is necessary — `wait_ready` posts to
+      `/mcp`, tunnel.rs:363, which 404s once armed.)
+    fix: >
+      Keep the route minimal and mount it outside `capture` (or skip `/healthz` in `log_http`), and
+      state in §4 that a health probe is not a secret attempt and does not move the D2-02 counter.
+
+answers:
+  rate_limiter_replacement: >
+    Right direction, wrong detail — D2-02.  Detection is the only honest control here, but as
+    specified it cannot fire for a leak of the *current* link (that secret authenticates), it has
+    no field/row shape/reset rule to build from, and §12 overstates it as "the only signal".
+  image_ring: >
+    Yes, clearing closes D-02.  The ring is memory-only and is the only artifact under `/files/`;
+    `/logo*`, `/favicon.ico` are static branding a connector icon needs, and `/healthz` carries no
+    data — none of them can or should be revoked (D2-06 asks only that it not be logged).  The
+    frozen bytes already in the client's chat and on the vendor's side are covered by R2, not by
+    revoke.
+  fail_closed_startup: >
+    Safe in all three named orders today, but the guard is a call-site invariant and a misnamed
+    method — D2-03.  Before the URL is known: `public_url` is `None` → allowed; after Stop it is
+    cleared → allowed; `--tree` never builds a hub (main.rs:139-161) so it cannot reach the check.
+    Move the veto into `set_public_url`.
+  naming_and_restart: >
+    Naming is now unambiguous ("New link (the old one dies)" / "Stop the tunnel (host
+    unreachable)").  The restart truth is stated in the contract and nowhere in the UI spec, and
+    the Tunnel row can lie because it has no state source — D-03 stays open.
+  open_1: >
+    A foot-gun as written, and worth taking only in a different shape — D2-01.  A no-op on an
+    already-provisioned registry (measured: three explicit `allow` entries on this box), it leaves
+    unbounded `read` of `~/.ssh` and `~/.env` until P1.2, names a `Decision` variant that does not
+    exist, and keeps denied tools advertised so the owner's own clients look broken.  Take it as:
+    migrate stored choices, ship the deny-list alongside, filter Deny from `tools/list`.
+
+evidence:
+  - cmd: >
+      python3 -c "import json,os;print(json.load(open(os.path.expanduser('~/.local/share/bionichat/registry.json')))['policies'])"
+    result: "{'core__bash': 'allow', 'core__edit': 'allow', 'core__write': 'allow'}"
+  - cmd: "rg -n 'pub async fn start|pub async fn revoke|fn wait_ready' crates/bionichat-core/src/tunnel.rs"
+    result: "revoke at :182 (burns the identity), start at :230 `pub async fn start(&self, hub_port: u16)`, wait_ready at :358 posting to `{public_url}/mcp`"
+  - cmd: "rg -n 'public_base' crates/bionichat-core/src"
+    result: "no match; the accessor is `pub fn public_url` at publish.rs:113"
+  - cmd: "rg -n 'enum Decision' -A 6 crates/bionichat-core/src/registry.rs"
+    result: "Allow, Ask, Deny — no Block variant"
+  - cmd: "rg -c 'image/png' ~/.local/share/bionichat/activity.jsonl"
+    result: "no match (exit 1) — no image bytes reach the activity log, so the in-memory ring is the whole artifact"
+  - cmd: "sed -n '139,161p' crates/bionichat/src/main.rs"
+    result: "`--tree` picks `State::default` and never spawns `feed`, so no hub, no listener, `token_matches` unreachable"
+  - cmd: "rg -n '\\.route\\(' crates/bionichat-core/src/hub/mod.rs"
+    result: "/s/{token}/mcp, /files/{token}/{name}, /logo.svg, /logo.png, /logo-512.png, /favicon.ico (+ /mcp) — no other public path"

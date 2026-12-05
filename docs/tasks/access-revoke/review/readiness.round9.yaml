@@ -1,0 +1,199 @@
+reviewer: readiness
+round: 9
+round_kind: implementation-readiness (confirm round) — judge the L1..L14 ledger only, plus what it exposes
+verdict: fail
+
+md5:
+  expected:
+    plan: 975dba6853cf6d3095c07784c293ad9c
+    contract: 7d4b36d17234e134243c803dd402f60b
+    security_posture: 2dcfe30fd59586ae75fe96354c571d8f
+    probe: 131a40520d4550514c3e77383ba58690
+  observed_first_check:      # 2026-12-01T18:59:41Z — all four matched, review started
+    plan: 975dba6853cf6d3095c07784c293ad9c
+    contract: 7d4b36d17234e134243c803dd402f60b
+    security_posture: 2dcfe30fd59586ae75fe96354c571d8f
+    probe: 131a40520d4550514c3e77383ba58690
+  observed_last_check:       # 2026-12-01T19:04:30Z — still matched
+    plan: 975dba6853cf6d3095c07784c293ad9c
+    contract: 7d4b36d17234e134243c803dd402f60b
+    security_posture: 2dcfe30fd59586ae75fe96354c571d8f
+    probe: 131a40520d4550514c3e77383ba58690
+  note: freeze held for the whole round; every quote below is from these bytes.
+
+closed:
+  - id: L1
+    status: closed
+    quote_plan: "plan.md:175-178 — '`access.rs` opens with `#[cfg(test)] mod tests;` → `access/tests.rs`.' and '**`hub/tests/mod.rs` gains `mod access; mod counter; mod redaction;`** — that file declares every module by hand (`mod approvals; mod bash; …`)'"
+    quote_code: "crates/bionichat-core/src/hub/tests/mod.rs:19-32 declares exactly 12 modules by hand (approvals, bash, edit, files, http, policy, projects, results, rpc, startup, store, tools_list); no `access`, `counter` or `redaction`"
+    why: >
+      The two halves of R7-B1 are both in §8 now, and the three mod names match the three new
+      test files named on plan.md:186 (`hub/tests/{access,redaction,counter}.rs`). An
+      undeclared file stays uncompiled — measured in round 7 (a deliberately broken orphan
+      module ran `cargo test` green with "running 0 tests"), so this line is the difference
+      between five real core bullets and five false passes.
+  - id: L2
+    status: closed
+    quote_plan: "plan.md:179-181 — 'The `wait_ready` probe does **not** live in `hub/tests/`: `wait_ready` is private to `tunnel.rs:358`. Its test goes in `tunnel.rs`'s own `#[cfg(test)] mod tests` (already there at `:398`)'"
+    quote_code: "tunnel.rs:358 `async fn wait_ready(&self, public_url: &str) -> Result<(), String>` (no pub); tunnel.rs:398 `#[cfg(test)]` then `mod tests {`; tunnel.rs:131 `pub fn new(log: PathBuf) -> Self`"
+    why: >
+      All three facts re-opened this session and correct. A child module of `tunnel.rs` sees the
+      private method and `TunnelManager::new`, so the probe test is reachable exactly where the
+      plan puts it.
+  - id: L3
+    status: closed in text, justification defective
+    quote_plan: "plan.md:138-140 — '**Headless has no poll** (`crates/bionichat-core/src/main.rs` ends in `serve().await`), so `bionichat-core --port` keeps the count in memory and writes no row. Accepted and stated'"
+    quote_code: "crates/bionichat-core/src/main.rs has no loop (prepare → serve); the only tick is crates/bionichat/src/main.rs:87-134 (`sleep(400ms)` then a `Polled` build)"
+    why: >
+      The finding L3 carried is answered the way L3 asked: the window-only flush is accepted in
+      one sentence and the owner (`flush_wrong_secret`) is named at :136-137. What it does not
+      get is a truthful citation — see R9-M1.
+  - id: L4
+    status: closed, measured by execution
+    quote_plan: "plan.md:239-247 — `local code=0` … `|| code=$?` … `[ \"$code\" -le 1 ] || { echo \"FAIL: rg error $code\"; exit 1; }`"
+    why: >
+      Ran the function verbatim on this box under `set -euo pipefail`, bash 5.3.9: clean tree →
+      exit 0; a hit in `requests.jsonl` with the same string in `access.json` → exit 1 and only
+      `requests.jsonl` printed (the two `--glob` exclusions work); `rg` error → exit 2 measured,
+      which `-le 1` correctly rejects. `local` + `${@:2}` are fine in bash (and `set -o pipefail`
+      already forces bash).
+  - id: L5
+    status: closed
+    quote_plan: "plan.md:146-148, :182-184 — '`append_activity`/`note` change to `-> Result<(), String>` … `reported = count` only on `Ok`' and 'the five production callers (`hub/tools.rs:401,468,482,496,534`) use `let _ = self.note(…)` … The four `hub/tests/store.rs` callers get `.unwrap()`'"
+    quote_code: "grep `.note(`/`append_activity(` — hub/tools.rs:401,468,482,496,534 (exactly five, all discarding); hub/tests/store.rs:50,51,76,154 (exactly four); append_activity's only caller is activity.rs:115"
+    why: >
+      Counts and line numbers measured, not recalled. `unused_must_use` under
+      `cargo clippy --all-targets -- -D warnings` is therefore handled at every call site, and
+      `hub/activity.rs` is in §8 (L6). `tunnel.rs:243,246,269,273,294,320` call a different
+      `note` (tunnel.rs:140 `fn note(&self, text: &str)`, on `TunnelManager`) — not affected.
+  - id: L6
+    status: closed
+    quote_plan: "plan.md:170 — 'Changed: … , `hub/{mod,http,publish,request_log,activity,sessions}.rs`'"
+    why: >
+      Both files §6 and §6a rewrite are now in the changed list. `hub/sessions.rs` is listed
+      although no §-section describes an edit there — harmless, and the file a builder opens to
+      check `call_title` is the one L9 already settled.
+  - id: L9
+    status: closed
+    quote_plan: "plan.md:112 — the title is covered by '`redact_secret(value, hub.token())` | **`Hub::note`, `hub/activity.rs:100-113`** — before the entry is built'"
+    quote_code: "activity.rs:100 `pub(super) fn note(&self, call: CallRecord<'_>)`; entry built :101-112; `count_call(&sid, Self::call_title(call.tool, call.arguments))` at :113-115"
+    why: >
+      `note` has `&self`, so the token is in scope — the defect L9 carried was `call_title` having
+      no receiver. Redacting `call.arguments` before the entry exists covers the title transitively.
+  - id: L12
+    status: closed
+    quote_plan: "plan.md:159 — 'Copy copies `format!(\"{}/s/{secret}/mcp\", public_url.trim_end_matches('/'))` … when `public_url` is `None`, Copy is disabled and the row reads \"no public link\"'"
+    why: >
+      Decision stated, and §9:218's comment ("built the way Copy builds it") now matches the code
+      path it describes.
+
+open:
+  - id: L7
+    severity: Major
+    at: "plan.md:213-215"
+    quote: "'# The request log is the only evidence for the leak scan: start the app with BIONICHAT_LOG_REQUESTS=1 before running this block.' / `[ -s \"$STORE/requests.jsonl\" ] || { … exit 1; }`"
+    why: >
+      Unchanged since round 7. `-s` proves the file is non-empty, not that this run captured
+      anything: `app.rs:145` only attaches the log when `BIONICHAT_LOG_REQUESTS=1`, so a stale
+      `requests.jsonl` from an earlier logging-on run satisfies the guard. The block then runs its
+      five `call`s with no logging, and `leak \"$SECRET\" \"$STORE\"` / `leak \"$NEW\"
+      \"$STORE/requests.jsonl\"` scan content that predates the run — the live half of REQ-06
+      passes with zero evidence. It fails open, which is the class this round exists to catch.
+  - id: L13
+    severity: Minor
+    at: "plan.md:186"
+    quote: "'`hub/tests/access.rs` (router over a real listener + image 404 after rotate)'"
+    why: >
+      Still no clause arming the hub before the four cases. `/s//mcp` answers 200 on an unarmed
+      hub (round-7 measurement over axum 0.8.9, empty segment reaches the handler and
+      `token_matches` returns true while unarmed), so a builder writing contract bullet 1 against
+      `test_hub()` gets 200 and is one edit away from weakening the assertion.
+  - id: L10
+    severity: Minor
+    at: "plan.md:186-187"
+    quote: "'Tests: `access/tests.rs`, `hub/tests/access.rs` (router …), `hub/tests/redaction.rs`, `hub/tests/counter.rs`, `tunnel.rs`'s unit module.'"
+    why: >
+      Contract bullet 2 ("no secret + public URL refuses; `/healthz` answers 200") still has no
+      named owner; it is only implied by "router over a real listener".
+  - id: L8
+    severity: Minor
+    at: "plan.md:143"
+    quote: "`result: Some(\"<count - reported> requests with a dead secret\")` … `duration_ms: 0`"
+    why: >
+      `note` computes `duration_ms: call.started.elapsed().as_millis() as u64`
+      (activity.rs:109), so 0 is luck. Passing `started: Instant::now()` and asserting `<= 1`
+      is still the fix.
+  - id: L11
+    severity: Minor
+    at: "probe.md:43"
+    quote: "'## 3. What the plan must say (pending round 5)'"
+    why: >
+      Untouched. `plan.md:89-93` and :262-264 point a builder at `probe.md` for the tunnel Stop,
+      and §3 still reads as pending v1 work instead of "P1 — not v1".
+  - id: L14
+    severity: note
+    at: "plan.md:108, request_log.rs:20"
+    quote: "plan '`SECRET_HEADERS` (`request_log.rs:19-25`) gains `referer` and `origin`' vs code `const SECRET_HEADERS: [&str; 5]`"
+    why: >
+      The length literal becomes 7. `request_log.rs` is in §8, so no gap — recording it so the
+      builder does not read `[&str; 5]` as a fixed size and drop the two new headers.
+
+findings:
+  - id: R9-M1
+    severity: Major
+    at: "plan.md:140"
+    quote: "REQ-07 says \"the window's poll writes at most one row a minute\"."
+    why: >
+      No such sentence exists. `contract.yaml:27` (REQ-07, frozen at 7d4b36d) reads:
+      "Wrong-secret attempts … are counted monotonically and shown as a page row plus one
+      activity line per minute carrying the delta." `grep -rn \"window's poll\" docs/` returns
+      plan.md:140 and nothing else; `grep -n window contract.yaml` returns only REQ-08 (:29) and
+      R4 (:57). The paragraph that waives the activity row for the headless binary — one of the
+      two remaining questions this round was sent to settle — rests on a quotation invented to
+      support it. The decision itself is defensible (a "page row" is window-only, and
+      `bionichat-core --port` has no tick at all), but a builder or auditor who checks the quote
+      finds nothing and re-opens the requirement, and the plan and the contract now disagree on
+      a REQ in writing. Fix: quote REQ-07's real words and mark the headless gap as a decision
+      ("the window's poll is the only driver in v1; headless keeps the count in memory and writes
+      no row — accepted for v1, revisited when the headless binary grows a tick"), or amend
+      REQ-07 in contract.yaml to match. One of the two, not a paraphrase in quotation marks.
+  - id: R9-M2
+    severity: Major
+    at: "plan.md:213-215"
+    why: >
+      L7, carried from R7-M4 and still open: the acceptance block's only guard for its own
+      evidence is a non-empty-file test, so the whole live leak scan can pass on a stale file with
+      logging off for the run under test. Fix (measured shape, 3 lines): capture
+      `BEFORE=$(wc -l < \"$STORE/requests.jsonl\")`, run one `call \"$BASE/s/$SECRET/mcp\"`, then
+      require `AFTER=$BEFORE+1` and `rg -q '\"/mcp\"' \"$STORE/requests.jsonl\"`.
+  - id: R9-m1
+    severity: Minor
+    at: "plan.md:218-219"
+    why: >
+      Measured on this box: with `set -euo pipefail` the pipeline inside the assignment
+      (`rg … | tail -1`) returns 1 when tunnel.log holds no URL, so the assignment aborts the
+      script and the intended `FAIL: no public URL in tunnel.log` at :219 is dead code. Fails
+      closed, so not blocking — but "run it exactly as written" gives a bare exit 1 with no
+      diagnosis. `PUB=$(rg -o … \"$STORE/tunnel.log\" | tail -1 || true)` restores the message.
+  - id: R9-m2
+    severity: Minor
+    at: "plan.md:226-227"
+    why: >
+      "a human press and an unattended run both work" is not true of the block as written: with
+      nobody at the window, nothing calls `rotate_secret`, the 60 s deadline expires and :231
+      fails. Say "requires a press, or a scripted rotate". (The check itself is honest — it fails
+      on a build that cannot rotate.)
+
+verdict_reason: >
+  Freeze held all round (four md5s matched at first and last check). Of the L-ledger, seven are
+  genuinely closed and I re-verified each against the file it names: L1 (mod lines + `mod tests;`
+  — the false-evidence one), L2 (`wait_ready` private at tunnel.rs:358, test module at :398), L4
+  (leak() run, three cases), L5 (5 + 4 call sites, counted), L6 (`activity,sessions` now in §8),
+  L9 and L12. Two items block: L7/R7-M4 is untouched — the acceptance block still proves its own
+  evidence with `-s` on a file that outlives the last logging-on run — and the paragraph that
+  closes L3 quotes REQ-07 with words the frozen contract does not contain, so the headless waiver
+  has no written authority behind it. Neither is a design problem; both are one-edit fixes. §9
+  otherwise does what the contract asks: on a correct build the bare-route 404 discriminates an
+  unarmed hub, the post-rotate 404 discriminates a build that cannot rotate, `stat %a` = 600 is
+  the measured GNU output, and `call()` was executed against a local server (guarded path 200,
+  bare 404) — it can pass and it can fail, except for the leak half while the log is stale.

@@ -1,0 +1,72 @@
+agent: builder
+status: done
+summary: >-
+  The Windows package opened a console and had a blank icon. Two build-level
+  fixes. (1) `crates/bionichat/src/main.rs` now declares
+  `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`, so a
+  release PE is linked as a GUI image while a debug build keeps its console for
+  diagnostics; `core.exe` and `bionichat-tunnel.exe` keep the CUI subsystem
+  because their crates gain no attribute and no build script. (2) New
+  `crates/bionichat/build.rs` (std only, no crate) compiles
+  `assets/logo/favicon.ico` into a `.res` and adds it as one linker argument,
+  and only when `CARGO_CFG_TARGET_OS == "windows"`; on Linux it returns before
+  writing anything. The Linux build and tests are unchanged. The final xwin
+  release binary reports subsystem 2 (Windows GUI) with a 22,632-byte `.rsrc`
+  section that was absent before, and its extracted bytes carry the ICO header
+  (3 images) of the 22,382-byte favicon.
+files:
+  - path: crates/bionichat/src/main.rs
+    change: >-
+      Added four comment lines and the inner attribute at lines 12-16, directly
+      above the existing `#![forbid(unsafe_code)]` and after the module docs:
+      the release build hides the console, the debug build keeps it. No other
+      line in the file changed in this task.
+  - path: crates/bionichat/build.rs
+    change: >-
+      New 70-line build script. Returns immediately unless
+      `CARGO_CFG_TARGET_OS` is `windows`; writes `1 ICON "<abs path>"` into
+      `$OUT_DIR/bionichat.rc` with the path built from `CARGO_MANIFEST_DIR` +
+      `../../assets/logo/favicon.ico`; emits `cargo:rerun-if-changed` for that
+      ico; picks the compiler as `RC_<target>` (both lowercase and uppercase
+      spellings, the case cargo-xwin uses and Cargo tooling uses respectively),
+      else `llvm-rc`, else `rc`; runs it as `<rc> /fo <out>.res <out>.rc`;
+      accepts only exit 0 (any spawn failure other than not-found, or any
+      non-zero exit, panics and fails the build); then prints
+      `cargo:rustc-link-arg=<out>.res`.
+commands:
+  - cmd: cargo test -p bionichat
+    exit: 0
+  - cmd: cargo test -p bionichat-core
+    exit: 0
+  - cmd: cargo clippy --workspace --all-targets -- -D warnings
+    exit: 0
+  - cmd: cargo build -p bionichat
+    exit: 0
+  - cmd: 'RUSTFLAGS="-C target-feature=+crt-static" cargo xwin build --release --target x86_64-pc-windows-msvc -p bionichat -p bionichat-tunnel -p core'
+    exit: 0
+  - cmd: 'RC_x86_64_pc_windows_msvc=llvm-rc RUSTFLAGS="-C target-feature=+crt-static" cargo xwin build --release --target x86_64-pc-windows-msvc -p bionichat  # env branch'
+    exit: 0
+  - cmd: 'RC_x86_64_pc_windows_msvc=definitely-not-a-compiler RUSTFLAGS="-C target-feature=+crt-static" cargo xwin build --release --target x86_64-pc-windows-msvc -p bionichat  # loud failure'
+    exit: 101
+  - cmd: rustfmt --edition 2024 --check crates/bionichat/src/main.rs crates/bionichat/build.rs
+    exit: 0
+  - cmd: ./scripts/check-file-size.sh
+    exit: 0
+evidence:
+  - "RED baseline, before the change: `x86_64-w64-mingw32-objdump -p target/x86_64-pc-windows-msvc/release/bionichat.exe | grep -i subsystem` printed `Subsystem\t\t00000003\t(Windows CUI)`, and `objdump -h` listed .text/.rdata/.data/.pdata/.eh_fram/.gfids/.tls/_RDATA/.reloc with no .rsrc (grep exit 1). Pre-change exe size 36,974,080 bytes."
+  - "GREEN, subsystem, line verbatim: `Subsystem\t\t00000002\t(Windows GUI)` on target/x86_64-pc-windows-msvc/release/bionichat.exe."
+  - "GREEN, console binaries unchanged, line verbatim: `Subsystem\t\t00000003\t(Windows CUI)` on target/x86_64-pc-windows-msvc/release/core.exe."
+  - "GREEN, tunnel unchanged too: bionichat-tunnel.exe prints `Subsystem\t\t00000003\t(Windows CUI)`."
+  - "GREEN, resource section, line verbatim: `  8 .rsrc         00005868  0000000142334000  0000000142334000  0232c800  2**2`. Size 0x5868 = 22,632 bytes; before it was absent. Post-change exe size 36,997,120 bytes."
+  - "The section is the real icon, not an empty directory: objcopy --only-section=.rsrc gives 22,632 bytes; the ICO header `00 00 01 00 03 00` (type 1, 3 images) is present in it, and 22,632 = 22,382 (assets/logo/favicon.ico) + 250 bytes of resource directory/entry headers."
+  - "xwin final log: exit 0, `Finished` line exactly '    Finished `release` profile [optimized] target(s) in 17.32s', and `grep -c -i 'warning|error'` returns 0."
+  - "`RC_<target>` branch exercised, not assumed: setting RC_x86_64_pc_windows_msvc=llvm-rc makes the build succeed (exit 0), which proves the env name and precedence; cargo-xwin 0.23.1 itself exports no RC_ variable (checked in ~/.cargo/registry/src/index.crates.io-*/cargo-xwin-0.23.1/src/compiler/common.rs:116-125, which sets CC_/CXX_/AR_ but not RC_), so the plain run took the llvm-rc fallback. llvm-rc exists at /usr/local/bin/llvm-rc; rc does not exist on this host."
+  - "Fail-loud proof: with RC_x86_64_pc_windows_msvc=definitely-not-a-compiler the build exits 101 and the log carries `panicked at crates/bionichat/build.rs:69:5: no resource compiler found; tried definitely-not-a-compiler`. The plain acceptance build was rerun afterwards and rebuilt the good artifact (exit 0, second objdump run above)."
+  - "cargo test -p bionichat: exit 0; unittests 18 passed 0 failed; tests/ergonomics.rs 1 passed 0 failed."
+  - "cargo test -p bionichat-core: exit 0; 78 passed 0 failed, 0 ignored, plus the empty main/doc-test targets."
+  - "cargo clippy --workspace --all-targets -- -D warnings: exit 0, no warning output (build.rs is linted as a host target even though its Windows branch does not run on Linux)."
+  - "cargo build -p bionichat on Linux: exit 0, 'Finished `dev` profile ... in 0.27s'; the build script returns before creating any .rc/.res, so the Linux artifact is byte-for-byte the same path as before."
+  - "rustfmt --edition 2024 --check on both touched files: exit 0. ./scripts/check-file-size.sh: exit 0 ('every .rs under crates/ and tools/ is 600 lines or fewer'; build.rs is 70)."
+reasons:
+  - "Not verified on this host: a Windows *debug* build keeping the console, and the uppercase RC_<TARGET> spelling. Both follow directly from the code paths (debug_assertions present; case-insensitive fallback lookup) but were not executed; the release GUI subsystem and the lowercase RC_ branch were."
+  - "Not verified by launching the exe (Wine is not set up here); the proof is the PE header and resource section, as the acceptance asked."

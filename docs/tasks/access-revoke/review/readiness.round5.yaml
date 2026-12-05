@@ -1,0 +1,152 @@
+reviewer: readiness
+round: 5
+verdict: stale
+scope: >
+  Access-revoke contract + plan, security-posture OPEN-1/P0 ordering. No finding
+  in this round is traceable to a line: the frozen text was replaced while the
+  review ran. The code probes below are valid anyway — the source files did not
+  change (mtimes 2026-11-22 .. 18:13, all before the 20:24 edits).
+md5:
+  expected:
+    plan: 90e19d4cfafe11abb815d2eaa212ce24
+    contract: 7dc2704db9fe5886d56c34e1f2c6d509
+    security_posture: 35ab4037d38c3029a1c7890ec5cd2d99
+  observed_first_check:      # 2026-12-01T18:13:40Z — matched, review started
+    plan: 90e19d4cfafe11abb815d2eaa212ce24
+    contract: 7dc2704db9fe5886d56c34e1f2c6d509
+    security_posture: 35ab4037d38c3029a1c7890ec5cd2d99
+  observed_last_check:       # 2026-12-01T18:28:58Z — all three differ
+    plan: 6e6cd667530691def9c9b842be381084
+    contract: 087a52513ce8e8f6b4120c8e6f5781dc
+    security_posture: 513c8fc97421eb3fb495d5afb0372b0c
+  mtimes:
+    plan: "2026-12-01 20:25:22 +0200"
+    contract: "2026-12-01 20:24:45 +0200"
+    security_posture: "2026-12-01 20:25:50 +0200"
+  line_counts:
+    plan: "308 -> 207"
+    contract: "59 -> 57"
+    security_posture: "153 -> 160"
+closed: []
+open: []
+findings: []
+stale_detail: >
+  The freeze check passed at dispatch and the review began against the 308-line
+  plan. At the end of the round md5sum returned different hashes for all three
+  artifacts, including security-posture/plan.md, which had been stable through
+  rounds 2-4. This is not a reflow: strings the round-2 and round-4 reviews were
+  written against are gone from the text — `ASYNC is set once` no longer appears,
+  and the sentence "`tunnel.log` — `TunnelManager::new(log)` never receives a
+  secret" no longer appears. The plan lost 101 lines while I was reading it, so
+  every section reference I gathered (§4 bridge row, §6a counter, §8 files, §9
+  live block) points at text that no longer exists. Deliverable findings against
+  it would be false evidence, which is the same failure design.round4 refused.
+  Note: all three artifacts moved, so this was not one section being patched.
+action_needed: >
+  Freeze the three files (no writer during a review round), publish the md5s with
+  the dispatch, and re-run round 5. The six answers below are already paid for;
+  re-verify them against the new text instead of re-deriving them.
+carry_forward:
+  note: >
+    Code-anchored facts measured this round against the worktree. They are not
+    verdicts on any plan text and must be re-read against the new §-numbers.
+    Each is a command or a file:line that any next round can rerun in seconds.
+  - id: F1
+    question: "Q1 async bridge — does `ASYNC: OnceLock<Handle>` from `Handle::current()` compile, and are the captures 'static?"
+    answer: >
+      Yes, but only because `feed` runs its own runtime: `crates/bionichat/src/main.rs:50-57`
+      builds `Runtime::new()` and enters it with `block_on`, and the window presses happen on
+      a different thread (`main.rs:176` spawns `feed`). Probe `/tmp/opencode/probe5` compiled
+      and ran `async bridge ok`: `ASYNC.set(Handle::current())` inside `block_on`, then a
+      synchronous closure doing `if let Some(h) = ASYNC.get() { h.spawn(async move { ... }) }`.
+      `Handle::spawn` needs `Future + Send + 'static` (tokio-1.54.1 src/runtime/handle.rs:197-201);
+      `TUNNEL.get()` is `Option<&'static TunnelManager>` from a static and `HUB.get().cloned()`
+      is an owned `Arc<Hub>` (`state.rs:27-28`), so both are 'static. The tunnel child stays on
+      the runtime that spawned it, which is the one ASYNC points at — round-2's Blocker is
+      structurally solved by this shape.
+    exact_position_matters: >
+      `Handle::current()` panics outside a runtime context, measured: "there is no reactor
+      running, must be called from the context of a Tokio 1.x runtime" (same probe, exit 0
+      for the in-block_on run). So the set must sit inside `runtime.block_on(async move {`
+      at main.rs:57, before the `tokio::spawn` at :59 — not in `main()` and not in `feed`
+      before `block_on`. The repo's own OnceLock precedent in a press handler is
+      `if let Some(hub) = HUB.get()` (`settings/connection.rs:111`), not `.unwrap()`.
+  - id: F2
+    question: "Q2 wait_ready — which lines change, and does the client have `get`?"
+    answer: >
+      Two edits in `crates/bionichat-core/src/tunnel.rs`: `:363`
+      `let target = format!("{public_url}/mcp");` becomes the `/healthz` form, and `:368-373`
+      `.post(&target).header("content-type","application/json").body(probe).send()` becomes
+      `.get(&target).send()` (drop the header and `probe`); success stays
+      `response.status().is_success()` at `:375`. `reqwest` 0.13.5 has
+      `pub fn get<U: IntoUrl>(&self, url: U) -> RequestBuilder` at
+      `reqwest-0.13.5/src/async_impl/client.rs:2539`, not behind a feature gate (the cfgs in
+      that file are http3/cookies/hickory-dns); `Cargo.lock:3642` pins 0.13.5 and
+      `crates/bionichat-core/Cargo.toml:15` already depends on it with `native-tls`.
+  - id: F3
+    question: "Q3 lock order — any cycle?"
+    answer: >
+      None. access_store is a new field with no other user; the order access_store -> token ->
+      images has no inverse anywhere: `publish_images` takes `images` and drops that guard at
+      the end of each loop iteration before it locks `public_url`
+      (`hub/publish.rs:154-163` vs `:172-177`), and `set_public_url`/`public_url`/`attach_icon`
+      take `public_url` alone (`:74-118`). The fail-closed snippet adds one new edge,
+      token -> public_url, inside `token_matches` (`publish.rs:52-69`), which is safe because
+      no site locks public_url before token. Rotate must clone the `PathBuf` out of
+      access_store and drop that guard before locking token, so the disk write is not done with
+      two locks held.
+  - id: F4
+    question: "Q4 counter — can both handlers increment, and what drives the flush?"
+    answer: >
+      Only one of them. The guarded handler has state (`hub/http.rs:43-53`) and is the sole
+      caller of `token_matches` (`:49`). The bare route is chosen at bind time from
+      `token.is_some()` (`hub/mod.rs:344-348`, route at `:359`) and points at
+      `not_found` (`http.rs:55-57`), which takes no `State` — it cannot touch the hub without a
+      signature change, so "touched in both handlers" is not implementable as an edit to the
+      existing handler. `not_found` is also the tombstone 404 (`http.rs:145`) and is called
+      from the guard (`:50`), so counting inside it would add a dead-secret count for every
+      deleted session's old id and would double-count a bad `/s/<t>/mcp` request.
+      Flush driver: nothing in the plan names one. The 400 ms loop is
+      `crates/bionichat/src/main.rs:87-134` and it lives in the window binary only, so a
+      poll-driven flush never runs headless (`crates/bionichat-core/src/main.rs:18-30`).
+      Whatever is chosen must be a core-side hook, because acceptance bullet 7 is a core test.
+  - id: F5
+    question: "Q4b counter — can the count be kept when the row write fails?"
+    answer: >
+      Not through today's API. `Hub::note` takes a `CallRecord` and returns `()`
+      (`hub/activity.rs:100`); `append_activity` swallows the error and only prints it
+      (`:130-153`, eprintln at :150-152). There is no Result to branch on, so
+      "reset only after the row is written; keep the count if the write fails" needs a
+      fallible append that does not exist. `note` is `pub(super)`, so the counter row can be
+      written from `hub/mod.rs` without exposing it — but the failure signal cannot.
+  - id: F6
+    question: "Q5 evidence coverage"
+    answer: >
+      `hub/tests/mod.rs` lists every test module by hand (13 `mod` lines) and is not in the
+      plan's file list, so any new file under `hub/tests/` that lacks its own `mod` line is
+      never compiled and `cargo test` stays green with no evidence. Privacy: a test in
+      `hub::tests::*` cannot call the private `wait_ready`; probe `/tmp/opencode/probe5b`
+      fails with `error[E0624]: method \`wait_ready\` is private`, so that test needs
+      `tunnel.rs`'s own `#[cfg(test)] mod tests` (`tunnel.rs:398`) or a `pub(crate)`. The
+      session-title sink is `hub/sessions.rs:170-182` (`call_title`), reached from
+      `count_call` (`:184`) via `activity.rs:113` — not from the window's `state.rs`; neither
+      `hub/sessions.rs` nor `hub/activity.rs` was in the plan's changed list.
+  - id: F7
+    question: "Q5 live evidence"
+    answer: >
+      The leak guard is a false pass, measured: with `requests.jsonl` absent,
+      `test "$(grep -c x missing 2>/dev/null || echo 0)" = 0` exits true, so an operator who
+      forgets `BIONICHAT_LOG_REQUESTS=1` gets PASS from a check that read nothing.
+  - id: F8
+    question: "Q6 REQ-05 identity verification"
+    answer: >
+      Nothing in core can observe the identity file. `--revoke` deletes the profile directory
+      at `$XDG_DATA_HOME/opentunnel/<profile>` through `Storage::remove`
+      (`vendor/opentunnel/src/storage.rs:167-173`, root at `:40-61`), and
+      `bionichat-core` has no `opentunnel` dependency
+      (`crates/bionichat-core/Cargo.toml`), so "verify the identity file is gone" has no
+      observable in the app. Also `Client::remove` skips the server DELETE entirely when no
+      identity loads (`vendor/opentunnel/src/client.rs:186-194`) and still exits 0, so the
+      helper's exit status proves "no DELETE error", not "the tunnel was deleted". Any
+      REQ-05 wording must be narrowed to what exit 0 proves, or the check must be moved into
+      the helper's own output.

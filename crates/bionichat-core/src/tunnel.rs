@@ -1,36 +1,39 @@
 //! The public link.
 //!
 //! A chat app on the web cannot reach `127.0.0.1`, so the hub is published
-//! through OpenTunnel. The app ships its own client (`bionichat-tunnel`),
-//! built on the upstream library, because the upstream CLI refuses to build
-//! outside Unix: its background service speaks over a Unix socket.
+//! through OpenTunnel. The `opentunnel` crate is linked straight in: the
+//! upstream CLI refuses to build outside Unix (its background service speaks
+//! over a Unix socket), but the library underneath is portable, so the app
+//! runs the tunnel on its own tokio runtime.
 //!
-//! The helper runs in the foreground and this module supervises it:
+//! Running it here rather than in a helper process is what makes the install
+//! one file: no `bionichat-tunnel.exe` to ship, to keep in version with the
+//! app, or to leave behind holding the identity when the app dies.
 //!
-//! * start - spawn it, read the public URL it prints, poll until the URL
-//!   answers over TLS, then keep the child alive
-//! * stop - kill the child; the hostname stays valid for next time
+//! * start - provision the identity, open the tunnel, poll until the URL
+//!   answers over TLS, then hold the handle
+//! * stop - drop the handle; the hostname stays valid for next time
 //! * revoke - delete the tunnel server-side, so the next start mints a new
 //!   hostname and a leaked link is dead for good
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use opentunnel::{Client, ClientOptions, Route, Routes, Storage, Tunnel};
 use serde::Serialize;
-use tokio::io::{AsyncBufReadExt, BufReader};
 
-const START_TIMEOUT: Duration = Duration::from_secs(60);
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const START_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TunnelInfo {
     pub status: String,
     pub public_url: Option<String>,
     pub error: Option<String>,
-    /// Which helper serves the link; always `opentunnel` today.
+    /// Which library serves the link; always `opentunnel` today.
     pub kind: Option<String>,
 }
 
@@ -54,74 +57,46 @@ impl TunnelInfo {
     }
 }
 
-/// The helper that ships beside the app binary.
-#[derive(Clone, Debug)]
-pub struct Helper {
-    path: PathBuf,
-    profile: String,
-}
-
-impl Helper {
-    pub fn label(&self) -> &'static str {
-        "opentunnel"
-    }
-
-    fn start_args(&self, port: u16) -> Vec<String> {
-        vec![
-            "--port".into(),
-            port.to_string(),
-            "--profile".into(),
-            self.profile.clone(),
-        ]
-    }
-}
-
-pub fn locate() -> Option<Helper> {
-    if let Ok(path) = std::env::var("BIONICHAT_TUNNEL_BIN") {
-        return Some(Helper {
-            path: PathBuf::from(path),
-            profile: profile(),
-        });
-    }
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let file = if cfg!(windows) {
-        "bionichat-tunnel.exe"
-    } else {
-        "bionichat-tunnel"
-    };
-    let candidate = dir.join(file);
-    candidate.is_file().then(|| Helper {
-        path: candidate,
-        profile: profile(),
-    })
-}
-
 fn profile() -> String {
     std::env::var("BIONICHAT_TUNNEL_PROFILE").unwrap_or_else(|_| "default".to_string())
 }
 
-/// Spread the child's stdout and stderr into whole lines.
-fn pump(
-    stream: impl tokio::io::AsyncRead + Send + Unpin + 'static,
-    lines: tokio::sync::mpsc::Sender<String>,
-) {
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(stream).lines();
-        while let Ok(Some(line)) = reader.next_line().await {
-            if lines.send(line).await.is_err() {
-                // Nobody is reading any more (the URL was found). Keep
-                // draining: closing the pipe kills the helper on its next
-                // write, which takes the tunnel down with it.
-                while let Ok(Some(_)) = reader.next_line().await {}
-                break;
-            }
-        }
+/// `$XDG_DATA_HOME/opentunnel`, with Windows' `USERPROFILE` standing in for
+/// `HOME` — the library reads those variables itself, and a process started by
+/// the Task Scheduler on Windows can have neither. Resolving the path here and
+/// handing the library an explicit root keeps the machine's stable hostname.
+fn data_root() -> PathBuf {
+    let xdg = std::env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    data_root_from(xdg, home)
+}
+
+/// The rule itself, without the environment, so the layout can be tested
+/// without touching variables other tests read.
+fn data_root_from(xdg: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    let base = xdg.unwrap_or_else(|| {
+        home.unwrap_or_else(std::env::temp_dir)
+            .join(".local")
+            .join("share")
     });
+    base.join("opentunnel")
+}
+
+fn client() -> Client {
+    Client::new(ClientOptions {
+        api: None,
+        storage: Some(Storage::at(data_root())),
+        ca_cert: None,
+    })
 }
 
 pub struct TunnelManager {
-    child: Mutex<Option<tokio::process::Child>>,
+    /// Dropping the handle shuts the tunnel down; it is the whole lifetime.
+    tunnel: Mutex<Option<Tunnel>>,
     info: Mutex<TunnelInfo>,
     /// Where failures are appended, so a headless run leaves evidence.
     log: PathBuf,
@@ -130,7 +105,7 @@ pub struct TunnelManager {
 impl TunnelManager {
     pub fn new(log: PathBuf) -> Self {
         Self {
-            child: Mutex::new(None),
+            tunnel: Mutex::new(None),
             info: Mutex::new(TunnelInfo::off()),
             log,
         }
@@ -140,17 +115,13 @@ impl TunnelManager {
     fn note(&self, text: &str) {
         use std::io::Write as _;
         let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.log)
-        {
+        if let Ok(mut file) = crate::open_append_private(&self.log) {
             let _ = writeln!(file, "[{stamp}] {text}");
         }
     }
 
-    /// The helper runs in the foreground, so there is never a tunnel to adopt
-    /// at launch. Kept for the API the app already calls.
+    /// The tunnel lives in this process, so there is never one to adopt at
+    /// launch. Kept for the API the app already calls.
     pub fn hydrate(&self) -> TunnelInfo {
         self.info()
     }
@@ -170,8 +141,8 @@ impl TunnelManager {
         info
     }
 
-    fn take_child(&self) -> Option<tokio::process::Child> {
-        self.child
+    fn take_tunnel(&self) -> Option<Tunnel> {
+        self.tunnel
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
@@ -181,48 +152,31 @@ impl TunnelManager {
     /// start provisions a fresh identity, so the old link is dead for good.
     pub async fn revoke(&self) -> TunnelInfo {
         self.stop().await;
-        let Some(helper) = locate() else {
-            return self.set(TunnelInfo::failed(
-                "no tunnel helper beside the app (expected bionichat-tunnel)",
-            ));
-        };
-        let mut command = tokio::process::Command::new(&helper.path);
-        crate::hide_window(&mut command);
-        command
-            .arg("--revoke")
-            .arg("--profile")
-            .arg(&helper.profile)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = match tokio::time::timeout(Duration::from_secs(30), command.output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) => {
-                return self.set(TunnelInfo::failed(format!(
-                    "cannot run {}: {error}",
-                    helper.path.display()
-                )));
+        let profile = profile();
+        match tokio::time::timeout(
+            Duration::from_secs(30),
+            client().remove(&profile),
+        )
+        .await
+        {
+            Ok(Ok(())) => {
+                self.note(&format!("revoked profile `{profile}`"));
+                self.set(TunnelInfo::off())
             }
-            Err(_) => {
-                return self.set(TunnelInfo::failed(
-                    "the tunnel helper did not answer within 30s while revoking",
-                ));
-            }
-        };
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return self.set(TunnelInfo::failed(format!(
-                "revoke failed: {}",
-                stderr.trim()
-            )));
+            Ok(Err(error)) => self.set(TunnelInfo::failed(format!("revoke failed: {error}"))),
+            Err(_) => self.set(TunnelInfo::failed(
+                "the tunnel service did not answer within 30s while revoking",
+            )),
         }
-        self.set(TunnelInfo::off())
     }
 
-    /// Kill the helper. The hostname survives, so starting again reuses it.
+    /// Drop the tunnel handle. The hostname survives, so starting again reuses
+    /// it.
     pub async fn stop(&self) -> TunnelInfo {
-        if let Some(mut child) = self.take_child() {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+        if let Some(tunnel) = self.take_tunnel() {
+            // `close` awaits the supervisor's shutdown; dropping alone only
+            // signals it, which would leave the socket open for a moment.
+            let _ = tokio::time::timeout(Duration::from_secs(5), tunnel.close()).await;
         }
         self.set(TunnelInfo::off())
     }
@@ -238,145 +192,102 @@ impl TunnelManager {
             kind: None,
         });
 
-        let Some(helper) = locate() else {
-            let message = "no tunnel helper beside the app (expected bionichat-tunnel)";
-            self.note(message);
-            return self.set(TunnelInfo::failed(message));
-        };
-        self.note(&format!(
-            "starting {} (profile {})",
-            helper.path.display(),
-            helper.profile
-        ));
+        let profile = profile();
+        let client = client();
 
-        let mut command = tokio::process::Command::new(&helper.path);
-        crate::hide_window(&mut command);
-        command
-            .args(helper.start_args(hub_port))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Piped stdin is the helper's lifeline: the pipe closes when this
-            // app dies, and the helper exits instead of lingering as an orphan
-            // that blocks the next helper from starting.
-            .stdin(Stdio::piped());
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                let message = format!("cannot run {}: {error}", helper.path.display());
+        // Provisioning talks to the API; without a deadline a hung network
+        // leaves the Address row on "starting" forever.
+        let identity = match tokio::time::timeout(START_TIMEOUT, client.ensure(&profile)).await {
+            Ok(Ok(identity)) => identity,
+            Ok(Err(error)) => {
+                let message = format!("cannot provision the tunnel: {error}");
+                self.note(&message);
+                return self.set(TunnelInfo::failed(message));
+            }
+            Err(_) => {
+                let message = format!(
+                    "the tunnel service did not answer within {}s",
+                    START_TIMEOUT.as_secs()
+                );
                 self.note(&message);
                 return self.set(TunnelInfo::failed(message));
             }
         };
 
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
-        *self
-            .child
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(child);
+        let public_url = format!("https://{}", identity.hostname);
+        self.note(&format!("public URL {public_url}"));
 
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(32);
-        pump(stdout, tx.clone());
-        pump(stderr, tx.clone());
-        drop(tx);
-
-        // Phase 1: the helper prints its public URL once it is provisioned.
-        let mut tail: Vec<String> = Vec::new();
-        let public_url = tokio::time::timeout(START_TIMEOUT, async {
-            while let Some(line) = rx.recv().await {
-                if let Some(url) = parse_public_url(&line) {
-                    return Some(url);
-                }
-                tail.push(line);
-                if tail.len() > 20 {
-                    tail.remove(0);
-                }
-            }
-            None
-        })
-        .await
-        .map_err(|_| format!("no public URL within {}s", START_TIMEOUT.as_secs()))
-        .and_then(|url| {
-            url.ok_or_else(|| {
-                let last = tail.join("\n");
-                if last.is_empty() {
-                    "the tunnel helper exited without printing a public URL".to_string()
-                } else {
-                    format!("the tunnel helper printed no public URL; last output:\n{last}")
-                }
-            })
-        });
-
-        let public_url = match public_url {
-            Ok(url) => {
-                self.note(&format!("public URL {url}"));
-                url
-            }
+        let mut routes: Routes = BTreeMap::new();
+        // `@` is the tunnel's root route: the bare hostname the app shows.
+        routes.insert(
+            "@".to_string(),
+            Route::new(format!("127.0.0.1:{hub_port}")),
+        );
+        let tunnel = match client.connect(&profile, routes) {
+            Ok(tunnel) => tunnel,
             Err(error) => {
-                self.note(&error);
-                self.stop().await;
-                return self.set(TunnelInfo::failed(error));
+                let message = format!("cannot open the tunnel: {error}");
+                self.note(&message);
+                return self.set(TunnelInfo::failed(message));
             }
         };
-
+        *self
+            .tunnel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(tunnel);
         self.set(TunnelInfo {
             status: "starting".into(),
             public_url: Some(public_url.clone()),
             error: None,
-            kind: Some(helper.label().to_string()),
+            kind: Some("opentunnel".to_string()),
         });
 
-        // Phase 2: poll the public endpoint until TLS + HTTP answer.
-        let client = match reqwest::Client::builder()
+        match self.wait_ready(&public_url).await {
+            Ok(()) => self.set(TunnelInfo {
+                status: "ready".into(),
+                public_url: Some(public_url),
+                error: None,
+                kind: Some("opentunnel".to_string()),
+            }),
+            Err(message) => {
+                self.note(&message);
+                let info = TunnelInfo {
+                    status: "error".into(),
+                    public_url: Some(public_url),
+                    error: Some(message),
+                    kind: Some("opentunnel".to_string()),
+                };
+                self.stop().await;
+                self.set(info)
+            }
+        }
+    }
+
+    /// Poll the public endpoint until TLS + HTTP answer.
+    ///
+    /// `/healthz` is a GET route. A POST would answer 405, which is not a
+    /// success, so the probe would retry for a full minute and then declare a
+    /// working tunnel dead.
+    async fn wait_ready(&self, public_url: &str) -> Result<(), String> {
+        let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .build()
-        {
-            Ok(client) => client,
-            Err(error) => {
-                self.stop().await;
-                return self.set(TunnelInfo::failed(format!("http client: {error}")));
-            }
-        };
-
-        let target = format!("{public_url}/mcp");
-        let probe = r#"{"jsonrpc":"2.0","id":0,"method":"ping"}"#;
+            .map_err(|error| format!("http client: {error}"))?;
+        let target = format!("{public_url}/healthz");
         let mut last_error = String::from("no attempt made");
         let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
         while tokio::time::Instant::now() < deadline {
-            match client
-                .post(&target)
-                .header("content-type", "application/json")
-                .body(probe)
-                .send()
-                .await
-            {
-                Ok(response) if response.status().is_success() => {
-                    return self.set(TunnelInfo {
-                        status: "ready".into(),
-                        public_url: Some(public_url),
-                        error: None,
-                        kind: Some(helper.label().to_string()),
-                    });
-                }
+            match client.get(&target).send().await {
+                Ok(response) if response.status().is_success() => return Ok(()),
                 Ok(response) => last_error = format!("HTTP {}", response.status()),
                 Err(error) => last_error = error.to_string(),
             }
             tokio::time::sleep(POLL_INTERVAL).await;
         }
-
-        let message = format!(
+        Err(format!(
             "public URL did not answer within {}s: {last_error}",
             READY_TIMEOUT.as_secs()
-        );
-        self.note(&message);
-        let info = TunnelInfo {
-            status: "error".into(),
-            public_url: Some(public_url),
-            error: Some(message),
-            kind: Some(helper.label().to_string()),
-        };
-        self.stop().await;
-        self.set(info)
+        ))
     }
 }
 
@@ -395,7 +306,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_the_url_the_helper_prints() {
+    fn finds_the_url_the_log_holds() {
         assert_eq!(
             parse_public_url("https://kfgepc72im6k.opentunnel.xyz").as_deref(),
             Some("https://kfgepc72im6k.opentunnel.xyz")
@@ -424,19 +335,94 @@ mod tests {
         assert!(parse_public_url("https://").is_none());
     }
 
-    #[tokio::test]
-    async fn missing_helper_names_what_is_missing() {
-        // A path that cannot be run stands in for a missing helper.
-        unsafe { std::env::set_var("BIONICHAT_TUNNEL_BIN", "/nonexistent/bionichat-tunnel") };
-        let info = TunnelManager::new(std::env::temp_dir().join("bionichat-tunnel-test.log"))
-            .start(8787)
-            .await;
-        unsafe { std::env::remove_var("BIONICHAT_TUNNEL_BIN") };
-        assert_eq!(info.status, "error");
-        let error = info.error.expect("error text");
-        assert!(
-            error.contains("cannot run"),
-            "a helper that cannot start must say so: {error}"
+    #[test]
+    fn the_identity_root_matches_the_library_layout() {
+        // The hostname is stable only while this path is the one the shipped
+        // tunnel wrote to: `~/.local/share/opentunnel`.
+        assert_eq!(
+            data_root_from(None, Some(PathBuf::from("/home/tester"))),
+            PathBuf::from("/home/tester/.local/share/opentunnel")
         );
+        // An explicit XDG root wins, the way the library treats it.
+        assert_eq!(
+            data_root_from(
+                Some(PathBuf::from("/data")),
+                Some(PathBuf::from("/home/tester"))
+            ),
+            PathBuf::from("/data/opentunnel")
+        );
+    }
+
+    /// A server that answers every request `200` and records its first line.
+    /// The request line is the whole point: a GET to `/healthz` is the probe the
+    /// hub's routes actually answer.
+    async fn recording_server() -> (String, tokio::sync::mpsc::Receiver<String>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 2048];
+                let read = socket.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..read]).to_string();
+                let _ = tx.send(request).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                    )
+                    .await;
+            }
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    #[tokio::test]
+    async fn readiness_asks_healthz_with_a_get() {
+        // A POST would answer 405 on the real route and stall the 60 s deadline.
+        let (base, mut seen) = recording_server().await;
+        let manager = TunnelManager::new(std::env::temp_dir().join("bionichat-tunnel-ready.log"));
+
+        manager.wait_ready(&base).await.expect("an answer is ready");
+
+        let request = seen.recv().await.expect("one request");
+        assert!(
+            request.starts_with("GET /healthz "),
+            "the probe must be a GET of /healthz: {request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_without_a_tunnel_is_off() {
+        let manager = TunnelManager::new(std::env::temp_dir().join("bionichat-tunnel-off.log"));
+        assert_eq!(manager.stop().await.status, "off");
+        assert_eq!(manager.info().status, "off");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_tunnel_log_is_private() {
+        // It holds the public hostname. The file starts world-readable here, so
+        // the test proves the repair as well as the first create.
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join("bionichat-tunnel-mode");
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let log = dir.join("tunnel.log");
+        std::fs::write(&log, "").expect("pre-existing log");
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).expect("0644");
+
+        TunnelManager::new(log.clone()).note("public URL https://example.test");
+
+        let mode = std::fs::metadata(&log)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "the tunnel log is not private");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

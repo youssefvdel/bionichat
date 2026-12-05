@@ -1,0 +1,563 @@
+reviewer: zoomout
+round: 3
+target: plan
+verdict: fail
+
+# Judged bytes (hash of the text this review is against):
+#   plan.md                    3c1cd9543d9f805159a28eda8f01d3920c3f0ef1fde3636f8443f2a2d8f9078c   308 lines
+#   contract.yaml              357b5fd718e7724964a18de732fdfa75c29f1e4e6cecc60fbc21a6d397c4a35d    59 lines
+#   security-posture/plan.md   098e30222ffb4d784b6bbe16b2819007ba44a8f289aaf0e086ccc196ac164ed5
+# Both plans and the contract were edited three times while this review ran (20:07, 20:10,
+# 20:16). Two round-2 findings closed between reads: §6/§11a now agree on tunnel.log, and
+# `tools/list` omission moved out of v1 into security-posture P1.5. Everything below was
+# re-checked against the hashes above. If they move again this review is superseded.
+
+reviewed:
+  - docs/tasks/access-revoke/contract.yaml
+  - docs/tasks/access-revoke/plan.md
+  - docs/tasks/security-posture/plan.md
+
+verified_on_box:
+  - "modes, 20:07: activity.jsonl 0664, sessions.json 0664, tunnel.log 0664, registry.json 0664, deleted-sessions.json 0664, prefs.json 0664; requests.jsonl 0600 (the only file on the 0600 path); umask 002"
+  - "~/.cache/bionichat/jobs/ 0775, every *.log/*.pid/*.exit 0664"
+  - "~/.local/share/bionichat/registry.json policies: core__bash/allow, core__edit/allow, core__write/allow"
+  - "app.rs:101-108 default_policies .or_insert(Allow); app.rs:120-136 rebuilds Registry from default_specs when the file is missing or servers is empty, then saves"
+  - "policy.rs:16-27 decision(): stored override wins, else Allow; :25 `let _ = read_only;`"
+  - "registry.rs:92-94 doc: 'read-only tools allow, everything else ask'; tools.rs:173 comment: 'Unknown tools are treated as mutating, so a cold call asks' — both false against decision()"
+  - "hub/tools.rs:238-256: routes.insert happens before the decision is annotated; tools/list never omits a tool"
+  - "hub/mod.rs:341-364 serve() snapshots armed-ness into the route table; http.rs:43-57 token_matches runs before the body is parsed"
+  - "tunnel.rs:47-53 TunnelInfo::failed sets public_url: None; :182 revoke() calls stop() first; :269 note('public URL {url}') logs the hostname only"
+  - "tools/tunnel/src/main.rs:104-108 --revoke: client.remove(...).context(...)? then exit 0; client.rs:186-194 returns Err before storage.remove when the DELETE fails with anything but 404; storage.rs:165-173 remove_dir_all"
+  - "activity.rs:74-97 save_activity re-serialises from memory via write_atomic (0664); :100-125 note() builds the entry, derives the title, appends, feeds memory, emits to the sink"
+  - "settings/connection.rs:60-70 'Copy link' copies format!(\"{}/mcp\", base) at :66"
+  - "settings/servers.rs:23 DECISIONS = [Allow, Deny] only; :120-129 comment: a stored Ask can only read as Block"
+  - "crates/bionichat/src/main.rs:40 reads BIONICHAT_PUBLIC_URL; :65 skips tunnel startup when it is set; state.rs:484-486 paints it as the link"
+  - "hub/sessions.rs:170-190 call_title/count_call: the title comes from the call arguments"
+
+# ------------------------------------------------------------------ the cut
+scope_cut:
+  become_legitimate_stated_limits:
+    - id: Z-09
+      why: "REQ-06:25 names activity.jsonl and background job logs; plan §6 names the path and the choke point; §11a counts it among the seven; security-posture P1.2b names the file pattern. Nothing is hidden from the reader any more."
+      residual: "the prescribed fix is impossible — see Z-24."
+    - id: Z-04
+      why: "§6a states what the counter cannot see; §11a defers current-link detection; security-posture P1.4 schedules last-used time. That is a limit, not an omission."
+      residual: "the UI row built for it reassures where it should warn — see Z-20."
+  remain_defects_in_v1:
+    - Z-01  # the files that hold the admitted residue are still 0664
+    - Z-02  # the second credential is absent from the posture table and there is no ordering rule
+    - Z-07  # read_only is still decorative, now behind three false comments
+    - Z-08  # BIONICHAT_PUBLIC_URL still defeats Stop with no UI branch
+    - Z-10  # the plan still prints the secret to stdout
+    - Z-11  # the failed-stop branch still clears the URL and shows off
+    - Z-12  # no post-leak checklist
+    - Z-13  # 'the path' on the rotation row; 'in one press' in the goal
+    - Z-14  # accessor fixed, invariant still unwritten
+    - Z-15  # OPEN-1 right in form, cost still unreadable, the read-only floor overstated
+    - Z-18  # connection.rs:66 still copies a dead URL
+
+# ------------------------------------------------------------------ answers
+questions:
+  ui_states_something_false: >
+    Yes, three.
+    (1) plan §7:209 — "Revoking ends the link, the images and the path" is printed on the
+    *New link* row. Rotation ends the credential and the images; the hostname stays up, the
+    tunnel identity stays on disk, the vendor keeps its copy, so the path is unchanged. Stop
+    is the only control that ends the path (§5:133-134 and §12:301-302 say so). The one
+    sentence the user reads before rotating is false, in the direction that matters after a
+    leak.
+    (2) §11a:285 — the limits are said to be "stated ... on the Connection page's
+    'Dead-secret attempts' row", but §7:208 gives that row the content `none` / `N since
+    20:14`. A counter cannot carry "tool output is not redacted", "no current-link
+    detection", "no read deny-list". R3's contract mitigation (contract:56) says the same
+    thing and is likewise unbuilt.
+    (3) §7:210-212 — "Stop deletes the tunnel identity, so a restart comes back on a
+    different hostname" is stated flat, while REQ-05:23 makes the failure branch the one
+    where the identity survives and the restart comes back on the same host.
+  req06_promises_a_missing_sink: >
+    REQ-06's three named sinks (request log, printed referer/origin, session titles) are the
+    three §6 builds and §11a:282 lists exactly those, so the requirement no longer promises a
+    sink it does not deliver. What it still misses is one the plan *creates*: §4:99 prints the
+    full `/s/{secret}/mcp` to stdout (REQ-08:29 demands it), and stdout is in no sink list, in
+    no limit and in none of §11a's seven places — those count the *tool's* stdout, a different
+    thing. Under systemd, nohup or a captured terminal that is the journal, and it outlives
+    every rotation. Second gap: "rotation is the remedy" (REQ-06:25) is true for the
+    credential and false for the job-log file, which rotation never touches — so the remedy
+    sentence does not cover the second sink it names.
+  open1_daily_use_gap: >
+    The recommendation is right in form now (an explicit Deny write, security-posture:56-62)
+    but three costs are missing from the text.
+    (a) One key governs the owner's own client and the leaked link; there is no local/remote
+    split. "Cannot run shell or edit until they re-allow" reads like a temporary
+    inconvenience, but re-allowing re-opens the leak, so there is no setting where the owner
+    has the shell and an intruder does not. That is why P1.1 is the only real fix, and it is
+    not written.
+    (b) "Shrinks a leaked link from remote shell to read-only tools" (security-posture:64)
+    overstates the floor: with P1.2's deny-list out of v1, `read` still returns `~/.env`,
+    `~/.ssh/*`, the browser profile and `~/.local/share/opentunnel/<profile>/private-key.pem`
+    + `tunnel.json` — a credential that survives rotation and re-registers the hostname.
+    "Read-only" is full file exfiltration.
+    (c) No durability marker. The Deny is one field in registry.json, and `prepare()` rebuilds
+    the registry from `default_specs` + `.or_insert(Allow)` whenever the file is missing or
+    its `servers` list is empty (app.rs:120-136, :101-108). A reset, a reinstall or a new
+    machine silently restores Allow — the same mechanism OPEN-1 uses to argue that a default
+    change would be a no-op.
+    Not admitted either: the cost lives in a document the owner does not read — no
+    Servers-page banner, no CHANGELOG in the change set (§8:218-223).
+
+# ------------------------------------------------------------------ closed
+closed:
+  - id: Z-17
+    what_changed: "plan §5:119-120 calls `TunnelManager::start(port)` with the real signature (tunnel.rs:230) and says the secret is never passed to the helper; §4:102 moves the probe to `GET /healthz`."
+    why_this_closes_it: >
+      The two-signature drift is gone and the only start() call site is secret-free, so
+      tunnel.log cannot regain the secret through the readiness probe.
+    residual: "none."
+
+  - id: Z-09
+    what_changed: >
+      REQ-06:25 puts the limit in the contract; plan §6 names `~/.cache/bionichat/jobs/*.log`,
+      says it is out of v1 and names the choke point for when it lands; §11a and
+      security-posture P1.2b name it again.
+    why_this_closes_it: >
+      Round 2 asked for the sink to be named where the reader is. It is in the contract now,
+      which is the level a judge reads.
+    residual: "the stated fix is not buildable — see Z-24."
+
+  - id: Z-04
+    what_changed: >
+      §6a states that the counter cannot see an attacker holding the current link;
+      §11a defers it; security-posture P1.4 schedules per-visit last-used; §7:208 surfaces the
+      dead-secret count as a UI row.
+    why_this_closes_it: >
+      Round 2 asked whether the plan admitted it has no usage record. It does, in two
+      documents, and it gives the one signal v1 can afford a row.
+    residual: "the row's caption is the mitigation R3 depends on and is missing — see Z-20."
+
+  - id: Z-16
+    what_changed: >
+      security-posture:100-113 (P1.5) now names the freeze, gives the buildability reason the
+      access change cannot half-build it (`tools_union` filtering also drops the route, so a
+      call would answer -32602 where `initialize` promised -32001, mod.rs:272 vs tools.rs:238),
+      and folds the briefing rewrite and `listChanged` into the same item. plan §11a drops
+      "`tools/list` omits blocked tools" from v1, and §12:305-307 states the P1 split, so the
+      two halves of the contradiction are gone.
+    why_this_closes_it: >
+      Round 2's asks were: name the class, and stop shipping the promise and the decision from
+      two owners. Both are done, with a better reason than the finding had.
+    residual: "the §4 evidence table still has no row; P1.5 is the stronger location, so this is
+      a preference, not a defect."
+
+# ------------------------------------------------------------------ open
+open:
+  - id: Z-19
+    status: new
+    severity: Blocker
+    where: "plan.md:254 (`test \"$(grep -c \"$SECRET\" ... || echo 0)\" = 0 || echo LEAK`), :253, :256-259"
+    problem: >
+      The one live check for v1's central constraint cannot fail. `test ... || echo LEAK` exits
+      0 whether the test passes or fails, so the run stays green with the secret in the file.
+      The `|| echo 0` inside the substitution only fires when `grep` errors, not when it finds
+      nothing. The grep reads `requests.jsonl`, the one file the core redaction test already
+      covers. :253 computes `OLD` and never uses it. :256-259 turn the image-404 live step and
+      the Stop / Bring-back sequence into comments, so two of the contract's three live
+      acceptance lines (contract:39-40) are prose with no command and no recorded result.
+    consequence: >
+      The gate that is meant to prove "the app never writes the secret into its own logs"
+      passes while REQ-06 is broken, and the two behaviours that cannot be unit-tested — a
+      stale image URL and the host actually stopping — are the two nobody is forced to observe.
+      A panel that trusts this line has no evidence.
+    fix: >
+      Run the block under `set -e` and make every leak check exit non-zero
+      (`! grep -qF -- "$SECRET" <file> || exit 1`), scan every file the run can write
+      (`rg -lF -- "$SECRET" ~/.local/share/bionichat/`), and give :256-259 real commands that
+      print a status code with the expected value in the comment. Use or delete `OLD`.
+
+  - id: Z-01
+    status: carried
+    severity: Major
+    where: >
+      plan.md:156-165 (§6 residue), :51-62 (the 0600 writer), :216-223 (§8); live modes measured
+      20:07; crates/bionichat-core/src/hub/activity.rs:74-97
+    problem: >
+      The clause that could not fail is fixed (acceptance:35 now names request log, referer and
+      title, the three sinks §6 builds) and §11a/§6 now agree that tunnel.log needs no rule.
+      What remains is file modes, untouched by every revision and now carrying an admitted
+      secret. Measured: activity.jsonl, sessions.json, tunnel.log, registry.json are 0664;
+      only requests.jsonl is 0600. §6:157-165 admits that a `bash` result is stored verbatim
+      and that a pre-existing row keeps a *dead* secret "until the row ages out" — in a file
+      every local account can read, in a shared home. The change set already builds
+      `write_atomic_private` for access.json and does not use it for the files that hold the
+      residue; `save_activity` (activity.rs:74-97) uses `write_atomic`, so deleting a session
+      rewrites the audit file back to 0664.
+    consequence: >
+      The one file that is guaranteed to hold the secret (access.json) is private, and the
+      files admitted to hold it are readable by anyone with an account on the box or a backup
+      of it. The stated limit is weaker than the truth: "stored in activity.jsonl" does not say
+      "readable by another user".
+    fix: >
+      One §4 line: "activity.jsonl, sessions.json, tunnel.log, registry.json move to 0600 —
+      `write_atomic_private` for rewrites, `OpenOptions::mode(0o600)` for the appends;
+      measured 0664 on 2026-12-01". Add `stat -c '%a'` for those four next to the existing
+      access.json line, and one clause to REQ-06's limit so it states the exposure it accepts.
+
+  - id: Z-02
+    status: carried
+    severity: Major
+    where: >
+      security-posture/plan.md:32-43 (§2 control table), :82-89 (P1.2, P1.2b);
+      plan.md:114-122 (§5), :200-213 (§7), :297-307 (§12);
+      vendor/opentunnel/src/client.rs:186-194, storage.rs:143-156
+    problem: >
+      The deletion half is true and now correctly conditional (REQ-05:23, §5:117-118): the
+      helper's `--revoke` calls `client.remove`, which returns Err before `storage.remove` when
+      the DELETE fails. What is still missing is everything that made the fact matter.
+      security-posture §2 lists ten controls and none is the tunnel identity; P1.2's deny-list
+      is `~/.ssh`, `~/.env`, `~/.config/opencode`, the state dir — not
+      `~/.local/share/opentunnel` — and `read` takes absolute paths, so in v1 one client call
+      copies the credential that re-registers the hostname. No document states the ordering
+      rule: after a leak, stop the tunnel *before* minting a new link. Rotate first while the
+      identity is live and the client sends `/s/<new secret>/mcp` to whoever answers for that
+      host.
+    consequence: >
+      The window presents the tunnel identity as part of the tunnel — a thing Stop removes —
+      when it is a second credential that survives a failed stop, survives rotation, and is one
+      `read` call away. A user following the UI's own words takes the two actions in the wrong
+      order.
+    fix: >
+      security-posture §2 row: "tunnel identity — id, token, private key, certs in
+      `~/.local/share/opentunnel/<profile>/`, readable through `read`, destroyed only by
+      `--revoke` on a successful DELETE, verified absent before the URL is cleared". Add the
+      directory to P1.2. One line in §5 and one in the Stop confirm row: "after a leak, stop the
+      tunnel first, then mint a new link", with one clause of why.
+
+  - id: Z-08
+    status: carried
+    severity: Major
+    where: >
+      crates/bionichat/src/main.rs:40, :65; crates/bionichat/src/state.rs:484-486;
+      plan.md:96-106 (§4), :200-213 (§7), :239-259 (§9)
+    problem: >
+      §9 no longer builds `BASE` from the variable, so the check cannot pass on a frozen link
+      (round 2's second half). The product path is still unmentioned: setting
+      `BIONICHAT_PUBLIC_URL` makes `prepare()` receive the URL and skips tunnel startup
+      entirely (main.rs:65), so `TunnelManager` is never constructed, `TUNNEL` is never set, and
+      §4:115's `TUNNEL.get().ok_or("no tunnel")?` makes Stop return an error. `State::default`
+      paints the variable as the link (state.rs:484-486), so the card shows a live hostname no
+      button in the product can kill. §11a does not list it; §7 has no branch for it.
+    consequence: >
+      A launch script or systemd unit that exports the variable produces a window showing a
+      public URL that Stop cannot end — REQ-05 defeated by configuration, on the box where the
+      variable is the documented way to pin the host.
+    fix: >
+      One §3/§4 line and one §7 branch: when the URL came from the environment the Link card
+      says "external (from BIONICHAT_PUBLIC_URL)", both controls disabled, hint naming the
+      variable. Say in §9 that the run must have the variable unset, so the Stop step is
+      meaningful.
+
+  - id: Z-10
+    status: carried
+    severity: Major
+    where: >
+      plan.md:99 (§4 core main.rs), :272-289 (§11a), :297-307 (§12); contract.yaml:25 (REQ-06),
+      :29 (REQ-08), :44 (constraint)
+    problem: >
+      Unchanged: §4:99 tells the headless binary to print
+      `http://127.0.0.1:{port}/s/{secret}/mcp`. Under systemd, nohup, a CI run or a captured
+      terminal, stdout is a log and it outlives every rotation. REQ-08:29 demands the print;
+      REQ-06:25 enumerates three sinks; its limit enumerates two; the app's own stdout is in
+      neither, and the seventh of §11a's seven places is the *tool's* stdout, a different
+      thing. The plan creates an eighth place and does not count it.
+    consequence: >
+      The first person to run the binary under a unit file puts the live secret in the journal,
+      which is the failure REQ-06 exists to prevent, introduced by the same change set.
+    fix: >
+      Print `/s/‹redacted›/mcp` and write the full URL only to access.json (0600) and the
+      window. If a headless user needs it, gate it behind `--print-url` and name stdout in
+      §11a's limit list and in §12.
+
+  - id: Z-11
+    status: carried
+    severity: Major
+    where: >
+      plan.md:114-122 (§5), :105 (§4 async bridge), :204-213 (§7); contract.yaml:23 (REQ-05),
+      :39; crates/bionichat-core/src/tunnel.rs:47-53, :182
+    problem: >
+      REQ-05 now states the right rule — never show off while the identity is on disk — and the
+      wiring still does not implement it. §5:116 and the async bridge at §4:105 both run
+      `hub.set_public_url(info.public_url.clone())` unconditionally. `revoke()` calls `stop()`
+      first (tunnel.rs:182), which sets status "off"; when the helper then fails,
+      `TunnelInfo::failed` carries `public_url: None` (tunnel.rs:47-53), so the call clears the
+      URL and §7's Tunnel row renders "off" with "Bring it back" — while the identity that can
+      re-register the hostname is still on disk and the helper is dead. REQ-05's "keeps the
+      tunnel state" has no data path: the info no longer holds the URL and §7:205 forbids
+      caching. No acceptance line covers the failure branch; contract:39 tests only the happy
+      path.
+    consequence: >
+      The branch a panicking user hits (provider down, no network) shows "Link off" and hides
+      the credential that makes the next start revive the old host. That is the one claim a
+      revoke must never get wrong.
+    fix: >
+      Branch on the result: clear `public_url` and show "off" only when the helper exits 0 *and*
+      the identity directory is gone; on failure keep the previous `public_url` with status
+      "error" in `State` (a third row state, not a cached bool), show the error, and offer
+      "delete local identity" (`rm -rf ~/.local/share/opentunnel/<profile>` behind a confirm).
+      Add both outcomes to §12 and a test with a helper that exits non-zero.
+
+  - id: Z-13
+    status: carried
+    severity: Major
+    where: >
+      contract.yaml:4 (goal), :52-53 (R2); plan.md:209 (§7 Note), :133-134 (§5), :297-307 (§12)
+    problem: >
+      Still present. The goal says revoking ends "the credential, the published images and the
+      path — in one press"; the plan ships two presses and no single press ends all three
+      (rotation ends the credential and the images; Stop ends reachability; §5:133-134 and
+      §12:301-302 say exactly this). Worse, the Note "Revoking ends the link, the images and the
+      path" sits on the *New link* row — the one control that provably does not end the path:
+      the hostname stays up, the tunnel identity stays on disk, the vendor keeps its copy.
+    consequence: >
+      The sentence read immediately before pressing rotation is the false one, and it is false
+      in the direction that matters: the user rotates after a leak and believes the host is
+      gone.
+    fix: >
+      Split the sentence per control. New link: "the old link dies; the host stays up". Stop:
+      "the host stops answering; the images and the path go with it". Change the goal to two
+      presses or drop "in one press", then R2's mitigation is true as written.
+
+  - id: Z-15
+    status: carried
+    severity: Major
+    where: >
+      security-posture/plan.md:54-75 (OPEN-1), :82-89 (P1.2), :122-123 (kill criteria);
+      crates/bionichat-core/src/app.rs:101-108, :120-136; tools/fs/src/lib.rs:46-48;
+      plan.md:216-223 (§8)
+    problem: >
+      The form is fixed: OPEN-1 is an explicit write of `Deny` for the three keys, with the
+      `or_insert` no-op argument spelled out (security-posture:56-62). Three costs are still
+      missing, all verified. (a) One key governs the owner's client and the leaked link — no
+      local/remote split — so "re-allow" re-opens the leak: there is no state where the owner
+      has the shell and an intruder does not. (b) "Shrinks a leaked link from remote shell to
+      read-only tools" (:64) is not a small floor: `read` takes absolute paths and P1.2's
+      deny-list is out of v1, so read-only means `~/.env`, `~/.ssh/*`, the browser profile and
+      the opentunnel identity — a credential that outlives rotation. (c) The Deny has no
+      durability marker: one field in registry.json, and `prepare()` rebuilds the registry from
+      `default_specs` + `.or_insert(Allow)` when the file is missing or `servers` is empty, so a
+      reset or reinstall silently restores Allow. The cost sentence lives only in a plan the
+      owner does not read: no Servers-page banner, no CHANGELOG, and §8:218-223 lists no
+      changelog file.
+    consequence: >
+      The owner accepts a daily break expecting a safe read-only floor and a temporary
+      inconvenience, and gets full file exfiltration until someone re-allows — at which point
+      the control is gone with no record it ever existed.
+    fix: >
+      (a)+(b): rewrite :64 to "shrinks a leaked link from remote shell to *reading any file this
+      user can read* — including the tunnel identity and `~/.env`; only P1.2 narrows that".
+      (c): add `policies_version` or a `blocked_by: "OPEN-1"` marker that `default_policies`
+      will not overwrite, or state plainly that a registry rebuild restores Allow. Add the
+      Servers-page banner (the v1 change touches that page, §8:221) and a CHANGELOG line in the
+      same change set.
+
+  - id: Z-20
+    status: new
+    severity: Major
+    where: >
+      contract.yaml:56 (R3 mitigation); plan.md:208 (§7 Dead-secret row), :285 (§11a "stated
+      ... on the Connection page's 'Dead-secret attempts' row"), :191-195 (§6a limit)
+    problem: >
+      Two documents claim the UI discloses the limit; §7 does not build it. The row's content is
+      `none` or `N since 20:14` — a count with no caption. In exactly R3's scenario (an
+      attacker holding the current link) the counter is zero, so the row reads "Dead-secret
+      attempts: none", which a reader takes as reassurance. §11a:285 says all three deferred
+      limits are stated on that row; none fits in it. §6a adds that `resolve_session` merges
+      every Gemini-UA caller into the owner's row, so even a hit is attributed to the owner.
+    consequence: >
+      The one honesty control v1 buys reads as a green light in the presence of the leak it
+      cannot see. R3's mitigation is unfulfilled, so a risk the contract accepts is accepted on
+      a false premise.
+    fix: >
+      Put the sentence in the row's caption, not only a number: "Counts dead links only — a
+      working link in someone else's hands looks like you." Add one line on the same card for
+      the tool-output limit ("a command that printed the key left it in this app's history —
+      rotate"), and drop the claim at §11a:285 that the row states all of it.
+
+  - id: Z-21
+    status: new
+    severity: Major
+    where: "contract.yaml:44 (constraint) vs :25 (REQ-06 limit); plan.md:156-165, :99"
+    problem: >
+      The constraint was not narrowed when the requirement was. Line 44 still says "The secret
+      never appears in a log, a screenshot fixture or a tree dump", while REQ-06's own limit
+      says it does — verbatim in `activity.jsonl` and in `~/.cache/bionichat/jobs/*.log` — and
+      §4:99 has the app print it to stdout. A judge gates on constraints, so the contract states
+      an absolute its own plan knowingly violates: every correctly built v1 run fails the
+      constraint as written.
+    consequence: >
+      Either the constraint is read literally and v1 cannot pass, or it is quietly ignored and
+      the one line that would catch the next sink (stdout, a screenshot, a tree dump) loses its
+      force.
+    fix: >
+      "The app never writes the secret into its own logs or text (REQ-06); a tool's own output
+      is out of scope in v1, stated in REQ-06, and rotation is the remedy. No screenshot fixture
+      or tree dump carries it — fixtures use a fake secret."
+
+  - id: Z-07
+    status: carried
+    severity: Minor
+    where: >
+      crates/bionichat-core/src/policy.rs:20-27 (:25 `let _ = read_only;`), :1-6 (module doc);
+      crates/bionichat-core/src/registry.rs:92-94 (doc); hub/tools.rs:173-176 (comment);
+      security-posture/plan.md:87-98
+    problem: >
+      Unchanged, and now three comments lie instead of one. `decision` returns the stored value
+      or `Allow`; `read_only` is discarded at policy.rs:25; registry.rs:92-94 documents
+      "read-only tools allow, everything else ask"; tools.rs:173 says "Unknown tools are treated
+      as mutating, so a cold call asks". None of that is true. The evidence table has no row and
+      P1 has no step. Additional fact: the Servers page offers only Allow and Deny
+      (`DECISIONS: [Decision; 2]`, servers.rs:23) and renders a stored `Ask` as Block
+      (:120-129), while a call on that key waits 60 s and returns -32002 — the page cannot
+      display the state the call will enter.
+    consequence: >
+      OPEN-1 and P1.1 are priced against a brake with one dead parameter, and anyone reading the
+      three comments believes mutating tools are guarded by default.
+    fix: >
+      One §4 row stating the defect with the line numbers, then fix it one way: default `Ask`
+      for mutating and `Allow` for read-only, or delete the parameter and the three false
+      comments plus the Ask/Block divergence in the page.
+
+  - id: Z-12
+    status: carried
+    severity: Minor
+    where: "plan.md:297-307 (§12); security-posture/plan.md:115-123 (kill criteria only)"
+    problem: >
+      Still no post-leak checklist. §12 says a machine that was reached stays reached and then
+      stops; the cheapest persistence paths are named in no document:
+      `~/.ssh/authorized_keys`, `~/.config/systemd/user/*.service` + `systemctl --user enable`,
+      `crontab -l`, `.git/hooks` under `~/Projects`, `ss -tlnp` for a listener the owner did not
+      start.
+    consequence: >
+      A user who follows the product's words ("revoking ends the link, the images and the path")
+      stops there and keeps a reverse shell.
+    fix: >
+      Four lines in §12 and the same four in the Connection page docs: the paths plus
+      `ss -tlnp` and `systemctl --user list-unit-files`. No code.
+
+  - id: Z-14
+    status: carried
+    severity: Minor
+    where: "plan.md:86-92 (§3 snippet), :94-105 (§4), hub/publish.rs:105-116, hub/mod.rs:344-352"
+    problem: >
+      Half fixed: the snippet now calls `self.public_url()`, which exists. The invariant is still
+      unwritten — §4:98 says "before `serve()`" without saying why it is load-bearing, and the
+      router snapshots armed-ness at `serve()` (mod.rs:344-352), so a later control that changes
+      the token after the router is built silently reopens the bare `/mcp` route.
+    consequence: >
+      A builder wiring `rotate_secret` into startup, or moving `with_token` after `serve()`,
+      restores the open route the change exists to close, and nothing in the plan stops them.
+    fix: >
+      One sentence in §4: "`with_token` must run before `serve()` because the route table
+      snapshots armed-ness at `serve()` (mod.rs:344-352); no later code may change the token
+      after the router is built."
+
+  - id: Z-18
+    status: carried
+    severity: Minor
+    where: "crates/bionichat/src/settings/connection.rs:60-70 (Copy at :66); plan.md:106, :221"
+    problem: >
+      Unchanged: the existing Copy row copies `format!("{}/mcp", base)`, the bare endpoint that
+      answers 404 once armed. §4:106 says "`connection.rs` keeps the rest", and §8:221 lists the
+      file without naming the row, so the dead Copy survives by omission.
+    consequence: >
+      Two Copy buttons on one page, one of which hands out a dead URL — the failure R1 exists to
+      prevent.
+    fix: >
+      Name the deletion in §4: "remove the Copy row at connection.rs:60-70; the Link card is the
+      only Copy". Add the assertion to the ergonomics scene if it can see the button.
+
+  - id: Z-22
+    status: new
+    severity: Minor
+    where: "plan.md:239-259 (§9 live block), :253, :256-259; contract.yaml:39-40"
+    problem: >
+      The live block leaves two steps un-runnable. :253 computes `OLD` and never uses it;
+      :256-259 turn the image-404 check and the Stop / Bring-back sequence into comments, so two
+      of the contract's three live acceptance lines (39, 40) are prose with no command and no
+      recorded expected value. Together with Z-19 the block is partly decorative.
+    consequence: >
+      The two live behaviours that cannot be unit-tested — a stale image URL and the host
+      actually stopping — are the two nobody is forced to observe.
+    fix: >
+      Give :256-259 real commands (`curl -s -o /dev/null -w '%{http_code}'` against the image URL
+      before and after, and the tunnelled host before and after Stop), each with the expected
+      code in the comment, and use or delete `OLD`.
+
+  - id: Z-23
+    status: new
+    severity: Minor
+    where: "plan.md:100-102 (§4 router/health), :133-134 (§5), :279-283 (§11a v1 list)"
+    problem: >
+      `/healthz` is added to the router the tunnel forwards, so it is an unauthenticated route on
+      the public host — the only reason `wait_ready` can use it. The plan says "no secret, no
+      data" but records no decision that the public surface gained a route, and no note that
+      200-vs-404 distinguishes a live bionichat from a dead hostname for anyone holding the host.
+    consequence: >
+      An unauthenticated endpoint is added to a public surface without being named as such in
+      §11a, and the next control author inherits a route they did not know existed.
+    fix: >
+      One sentence in §4 and one bullet in §11a: "`GET /healthz` is reachable through the tunnel
+      and answers `ok` with no data; it exists so the readiness probe needs no secret."
+
+  - id: Z-24
+    status: new
+    severity: Minor
+    where: "security-posture/plan.md:84-89 (P1.2b); tools/bash/src/lib.rs:149-160; plan.md:156-161"
+    problem: >
+      P1.2b says both out-of-scope sinks "need the live secret scrubbed at write time". True for
+      `activity.jsonl` (plan §6 correctly names `note()` as the choke point), impossible for
+      `~/.cache/bionichat/jobs/*.log`: the file is written by the spawned shell, which redirects
+      its own stdout inside the child (tools/bash, `background:true`, lib.rs:149-160). The app
+      never sees those bytes at write time, so the prescribed fix cannot be built.
+    consequence: >
+      A P1 item that reads as designed but cannot exist; the sink that survives a rotate gets no
+      remedy until someone notices.
+    fix: >
+      Rewrite P1.2b: the job log needs redaction on read in `job` (lib.rs:173-197) and deletion
+      on rotate; `activity.jsonl` needs redaction in `note()`. Say which is which.
+
+  - id: Z-26
+    status: new
+    severity: Minor
+    where: "plan.md:64-65 (§2 signature), :98 (§4 wiring)"
+    problem: >
+      §2 defines `load(dir) -> Access` and says it never fails ("missing → mint+save, corrupt →
+      log one line + mint, never fail"), while §4:98 wires it as `let access = Access::load(&state)?;`
+      — a `?` on a non-`Result`. Both cannot be built, and the `?` implies a failure path the
+      design says does not exist. That matters because REQ-01's fail-closed change makes "no
+      secret + a public URL = refuse" the consequence of a mint that silently failed.
+    consequence: >
+      The builder either invents a `Result` and an error path nobody specified (refuse to start?
+      start with no secret and therefore no remote access?) or drops the `?`. The second is the
+      safe choice and is not written down.
+    fix: >
+      Pick one and state what happens when access.json cannot be written: `Result<Access, String>`
+      with `prepare` logging and arming nothing (fail closed, no tunnel), or infallible and no
+      `?`. One line either way.
+
+  - id: Z-27
+    status: new
+    severity: Minor
+    where: "plan.md:1-25 (the round-1 resolution table)"
+    problem: >
+      The header is drift. It still says "Round 1 failed review with 4 Blockers and 9 Majors.
+      This revision resolves each", and two rows contradict the body they introduce: :21 "Z-01
+      secret in activity.jsonl etc. | redaction applied to activity, titles, tunnel log" (the
+      body says activity is out of v1 and tunnel.log needs no rule) and :17 "one `redact` used
+      by every sink" (there are two rules and three sinks). A builder reads the table first and
+      implements the superseded scope.
+    consequence: >
+      The document's own summary points at the version the cut removed, which is how scope
+      creeps back in after a cut.
+    fix: >
+      Retitle to round 3, replace the Z-01 and R-12 rows with the actual v1 scope, and move the
+      round-1 table to an appendix or delete it. The plan is the handoff; its first screen
+      should not describe a different plan.

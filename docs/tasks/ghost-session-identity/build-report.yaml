@@ -1,0 +1,56 @@
+agent: builder
+status: done
+summary: >
+  A request carrying an mcp-session-id the hub does not know now creates that
+  visit before scoping, so calls are counted on a real row instead of a ghost.
+  The visit's display name comes from clientInfo (initialize) or the user agent
+  (everything else). Both ChatGPT clientInfo names normalize to one "ChatGPT"
+  row through stateless_identity.
+files:
+  - path: crates/bionichat-core/src/hub/http.rs
+    change: >
+      resolve_session: hoisted `user_agent` and `is_initialize`; added the
+      ghost-visit guard right after `incoming` is read - if the incoming id is
+      unknown to hub.client_session, call hub.ensure_client_session(sid, display)
+      where display is stateless_identity(clientInfo.name, ua).1 for initialize
+      and ua_display(ua) otherwise. The tombstone 404 path in post_mcp is
+      untouched. The x-openai-session branches (issued closure and the no-incoming
+      fallback) now pass stateless_identity(..).1 instead of the raw client name
+      and the hardcoded "ChatGPT".
+  - path: crates/bionichat-core/src/hub/http.rs
+    change: >
+      Added fn ua_display(Option<&str>) -> &'static str next to
+      stateless_identity: claude|anthropic -> Claude, google -> Gemini,
+      openai|gpt|chatgpt -> ChatGPT, opencode -> OpenCode, else Anonymous; one
+      lowercase pass, case-insensitive.
+  - path: crates/bionichat-core/src/hub/tests/http.rs
+    change: >
+      Added unknown_session_id_opens_the_visit_it_names (test_hub, core bash
+      allowed, real tools/call on an unknown mcp-session-id with user-agent
+      Claude-User: one visit, sid preserved, client Claude, calls 1) and
+      chatgpt_keeps_one_name_across_client_info_values (wire_hub, two
+      x-openai-session initializes with clientInfo "openai-mcp" and "ChatGPT":
+      two rows, both client ChatGPT). Existing tests unchanged.
+commands:
+  - cmd: "cargo check -p bionichat-core -p bionichat"
+    exit: 0
+  - cmd: "cargo test -p bionichat-core"
+    exit: 0
+  - cmd: "cargo test -p bionichat"
+    exit: 0
+  - cmd: "cargo clippy --workspace --all-targets -- -D warnings"
+    exit: 0
+  - cmd: "cargo build -p bionichat"
+    exit: 0
+evidence:
+  - "core tests: 64 passed, 0 failed. New: hub::tests::http::unknown_session_id_opens_the_visit_it_names ... ok, hub::tests::http::chatgpt_keeps_one_name_across_client_info_values ... ok"
+  - "hub::tests::http::tombstoned_id_still_answers_404 ... ok (404 path unchanged)"
+  - "mutation check: flipping the ghost guard to is_some() made unknown_session_id_opens_the_visit_it_names fail (exit 101); restored and re-ran 6/6 http tests green"
+  - "app tests: 9 passed + integration 1 passed, 0 failed"
+  - "clippy clean workspace-wide, no allow/suppress added"
+  - "no new dependency, no store format change, no unrelated reformatting"
+  - "worktree was already dirty before this task (untracked hub/, src/*.rs, docs/tasks; modified Cargo files). Only the two files above were edited."
+reasons: []
+skips:
+  - "cargo fmt not run (instructed). The new x-openai-session call was hand-wrapped to rustfmt's shape."
+  - "App not restarted; live store re-check left to the orchestrator."

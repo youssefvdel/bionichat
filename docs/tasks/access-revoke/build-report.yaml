@@ -1,0 +1,214 @@
+task: access-revoke
+stage: build (v1 — the credential)
+status: done
+built_at: 2026-12-01T21:43+02:00
+model: deepseek-v4.1-flash (builder)
+
+summary: >
+  A 256-bit path secret is minted into `access.json` (0600) before the hub listens,
+  `/s/<secret>/mcp` is the only MCP entry, `/mcp` decides per request with no
+  build-time snapshot, rotation saves before it swaps and clears the image ring,
+  the secret is redacted out of the request log / printed initialize line /
+  activity arguments and titles, wrong-secret attempts are counted and the
+  window's poll writes at most one `hub/link` row a minute, and every state file
+  is 0600 on unix. The tunnel Stop is untouched (P1, probe.md).
+
+corrections_applied:
+  - id: C1
+    text: "Dead-secret row has no clock: `hub::Hub::wrong_secret_row()` renders `N wrong secret attempts`, and `settings/link.rs` draws it with the `none` fallback. No `since 20:14` anywhere."
+    where: "crates/bionichat-core/src/hub/mod.rs (wrong_secret_row), crates/bionichat/src/settings/link.rs (setting-dead-secret)"
+  - id: C2
+    text: "Counter flush is window-only. `Hub::flush_wrong_secret()` is called from the poll tick in `crates/bionichat/src/main.rs` and from nothing else; no timer in `serve()`, so a headless run counts in memory and writes no row."
+    where: "crates/bionichat/src/main.rs (poll loop), crates/bionichat-core/src/hub/activity.rs (flush_wrong_secret)"
+  - id: REQ-10
+    text: "Every state file is 0600 on unix, not only access.json. Stores go through `write_atomic_private`; appends go through `open_append_private` (mode(0600) on create + chmod repair on an existing inode). Windows: nothing added, the ACL is the only protection."
+    where: "crates/bionichat-core/src/lib.rs, hub/{sessions,projects,activity,request_log}.rs, prefs.rs, registry.rs, tunnel.rs"
+
+files_new:
+  - path: crates/bionichat-core/src/access.rs
+    lines: 124
+    what: "Access { version, secret, created }, mint/load/save/write, mint_secret (32 bytes getrandom → 64 lowercase hex), is_secret shape check, `#[cfg(test)] mod tests;`"
+  - path: crates/bionichat-core/src/access/tests.rs
+    lines: 128
+    what: "missing→mint+save, corrupt→fresh, short/placeholder/uppercase→corrupt, round-trip, 0600 over a pre-existing 0644, 0600 on a first save"
+  - path: crates/bionichat-core/src/hub/tests/access.rs
+    lines: 196
+    what: "router over a real ephemeral listener + reqwest: /mcp 404, /s/wrong/mcp 404, /s/<right>/mcp 200, /s//mcp 404, /healthz 200; published-but-unarmed refuses /mcp AND /s/<x>/mcp; local unarmed serves /mcp; rotation kills old path + image 404; failing store → Err and old secret live"
+  - path: crates/bionichat-core/src/hub/tests/counter.rs
+    lines: 122
+    what: "bare and guarded handlers count, one row a minute with the delta, a failed write keeps the count and the next success carries the full delta"
+  - path: crates/bionichat-core/src/hub/tests/redaction.rs
+    lines: 167
+    what: "secret in path / referer (%2F) / origin / body (plain and \\/ escaped) leaves no occurrence in requests.jsonl; a bash command and its derived title are stored redacted; the tool result stays verbatim (REQ-06's limit, asserted)"
+  - path: crates/bionichat/src/settings/link.rs
+    lines: 126
+    what: "Link card: masked secret (last 4), Reveal/Hide, Copy (`{public_url}/s/{secret}/mcp`, disabled without a public URL), New link (the old one dies) with a failure row, dead-secret row, and the 'not the machine' note"
+
+files_changed:
+  core:
+    - path: crates/bionichat-core/src/lib.rs
+      hunks: ["pub mod access", "write_atomic → write_atomic_private (create_new + mode 0600 on unix + write + sync_all + rename, temp removed first, nothing fallible after the rename)", "open_append_private added"]
+    - path: crates/bionichat-core/src/app.rs
+      hunks: ["Access::load(&state) before anything else", "attach_access_store(state.join(\"access.json\"))", "hub.with_token(access.secret) as the last step of prepare"]
+    - path: crates/bionichat-core/src/main.rs
+      hunks: ["mcp URL printed with the secret only when BIONICHAT_PRINT_URL=1; masked placeholder otherwise; bare path only when token() is None"]
+    - path: crates/bionichat-core/src/hub/mod.rs
+      hunks: ["fields access_store + wrong_secret", "WrongSecret { count, reported, since }", "count_dead_secret(), wrong_secret_row()", "pub(crate) fn router() extracted; serve() = bind + axum::serve(listener, self.router())", "the build-time `armed` snapshot deleted; /mcp always binds post_mcp_bare", "route /healthz"]
+    - path: crates/bionichat-core/src/hub/http.rs
+      hunks: ["health() -> \"ok\"", "post_mcp_bare() 404s and counts when a secret or a public URL exists", "post_mcp_guarded counts a wrong secret", "the printed initialize line runs redact_path + redact_secret on referer/origin/x-request-id"]
+    - path: crates/bionichat-core/src/hub/publish.rs
+      hunks: ["token()", "attach_access_store()", "clear_images()", "rotate_secret(): mint → save → swap token → clear images; save error returns Err and changes nothing", "token_matches fails closed when unarmed but a public URL exists (public_url read before the token lock, so no lock cycle)"]
+    - path: crates/bionichat-core/src/hub/request_log.rs
+      hunks: ["SECRET_HEADERS gains referer + origin (7)", "Record.path becomes String", "redact_path (/s/<seg>/ and token=<value>) and redact_secret added", "path, every header value and the body run both rules", "the private open_append folded into crate::open_append_private"]
+    - path: crates/bionichat-core/src/hub/activity.rs
+      hunks: ["note() → Result and redacts arguments + the derived title before the entry exists", "append_activity() → Result (still logs)", "publish() extracted (feed + sink)", "flush_wrong_secret(): minute rule from `since`, one hub/link row, watermark only on Ok", "WRONG_SECRET_INTERVAL = 60s", "redact_arguments/redact_value"]
+    - path: crates/bionichat-core/src/hub/sessions.rs
+      hunks: ["the write_atomic re-export renamed; save_sessions/save_deleted use write_atomic_private"]
+    - path: crates/bionichat-core/src/hub/projects.rs
+      hunks: ["import renamed; save_projects uses write_atomic_private"]
+    - path: crates/bionichat-core/src/hub/tools.rs
+      hunks: ["the five note() call sites use `let _ =`"]
+    - path: crates/bionichat-core/src/tunnel.rs
+      hunks: ["wait_ready targets {public}/healthz with .get()", "TunnelManager::note writes through open_append_private", "tests: readiness_asks_healthz_with_a_get (records the request line), the_tunnel_log_is_private"]
+    - path: crates/bionichat-core/src/prefs.rs
+      hunks: ["crate::write_atomic_private"]
+    - path: crates/bionichat-core/src/registry.rs
+      hunks: ["save() uses crate::write_atomic_private; format and path untouched"]
+    - path: crates/bionichat-core/src/hub/tests/mod.rs
+      hunks: ["mod access; mod counter; mod redaction;"]
+    - path: crates/bionichat-core/src/hub/tests/store.rs
+      hunks: ["four note() callers .unwrap()", "every_state_file_is_private (sessions, projects, deleted-sessions, activity, prefs, registry), each pre-created 0644"]
+  ui:
+    - path: crates/bionichat/src/state.rs
+      hunks: ["State gains secret, wrong_secret, rotate_error, reveal_link", "Polled gains secret + wrong_secret", "apply() sets secret/wrong_secret and deliberately leaves rotate_error", "masked_secret()"]
+      note: "593 lines of the 600 the gate allows — 7 lines of headroom"
+    - path: crates/bionichat/src/main.rs
+      hunks: ["flush_wrong_secret() on the poll tick", "poll reads hub.token() and hub.wrong_secret_row()", "stamp() extracted; the secret enters the stamp as a DefaultHasher fingerprint (secret_stamp), never as itself"]
+    - path: crates/bionichat/src/state/scenes.rs
+      hunks: ["seed_connection sets link + a 64-zero secret + a 3-attempt counter", "new scene settings-connection-failed (rotate_error set)"]
+    - path: crates/bionichat/src/state/tests.rs
+      hunks: ["polled() helper gains secret/wrong_secret"]
+    - path: crates/bionichat/src/settings/connection.rs
+      hunks: ["the copy-link row and its secret moved out; the page now draws public_link (address/port/sessions) + super::link::card", "Tx import dropped"]
+    - path: crates/bionichat/src/settings/mod.rs
+      hunks: ["mod link;"]
+    - path: crates/bionichat/tests/ergonomics.rs
+      hunks: ["settings-connection required text (New link (the old one dies), New link, Copy, Counts wrong secrets only, Revoking ends the credential…)", "settings-connection-failed required text (New link failed:)", "drawn_texts() reads text and button labels", "step 6: no scene may draw a 64-hex run (carries_a_secret / secret_failures)", "settings-connection-failed added to SCENES"]
+
+commands:
+  - cmd: "cargo test -p bionichat-core"
+    exit: 0
+    output: "116 passed; 0 failed (lib) + 0 + 0 (bin, doc-tests)"
+  - cmd: "cargo test -p bionichat"
+    exit: 0
+    output: "23 passed (unit) + 1 passed (ergonomics: every_scene_meets_the_bar)"
+  - cmd: "cargo clippy --workspace --all-targets -- -D warnings"
+    exit: 0
+    output: "Finished dev profile, no warnings"
+  - cmd: "cargo build -p bionichat"
+    exit: 0
+    output: "Finished dev profile"
+  - cmd: "cargo build -p bionichat-core --bins"
+    exit: 0
+    output: "needed for the end-to-end check: `cargo build -p bionichat` does not rebuild that bin target"
+  - cmd: "./target/debug/bionichat --tree /tmp/opencode/link.json --scene settings-connection --size 1280x720"
+    exit: 0
+    output: "134 elements, exit 0"
+  - cmd: "rustfmt --edition 2024 --check <the 27 touched leaf files>"
+    exit: 0
+    output: "no diff"
+  - cmd: "rustfmt --edition 2024 --config skip_children=true --check crates/bionichat-core/src/lib.rs crates/bionichat-core/src/main.rs crates/bionichat/src/main.rs"
+    exit: 0
+    output: "no diff"
+  - cmd: "./scripts/check-file-size.sh"
+    exit: 0
+    output: "every .rs under crates/ and tools/ is 600 lines or fewer"
+
+values:
+  tree_dump:
+    file: /tmp/opencode/link.json
+    elements: 134
+    link_card_keys: ["link-section", "link-list", "setting-link", "link-control", "setting-new-link", "setting-dead-secret", "link-note"]
+    masked_shown: true
+    masked_text: "…/s/••••••0000"
+    sixty_four_hex_present: false
+    button_labels_present: ["Reveal", "Copy", "New link"]
+    dead_secret_row: ["3 wrong secret attempts", "Counts wrong secrets only — a holder of the current link looks like you."]
+    note_row: "Revoking ends the credential, not the machine. A client that already ran commands is not undone."
+  end_to_end:
+    how: "sandboxed HOME=/tmp/opencode/e2e, `bionichat-core --port 18790`, BIONICHAT_LOG_REQUESTS=1 — his running app and ~/.local/share/bionichat were never touched, and the app was not restarted"
+    secret_len: 64
+    secret_shape_lowercase_hex: true
+    armed_route: 200
+    wrong_secret: 404
+    bare_route: 404
+    empty_secret_path: 404
+    healthz: 200
+    modes: {"access.json": "600", "projects.json": "600", "registry.json": "600", "requests.jsonl": "600", "sessions.json": "600"}
+    request_log_lines: 6
+    secret_occurrences_in_requests_jsonl: 0
+    stored_path: "/s/«redacted»/mcp"
+    stored_referer: "«redacted:93»"
+    stored_origin: "«redacted:97»"
+    stored_body: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\",\"params\":{\"url\":\"http://127.0.0.1:18790/s/«redacted»/mcp\"}}"
+    leak_scan:
+      cmd: "rg -lF --glob '!access.json' --glob '!access.tmp' --glob '!activity.jsonl' -- \"$SECRET\" \"$STORE\""
+      exit: 1
+      hits: 0
+      can_fail: "the same scan without the excludes exits 0 and prints only access.json"
+  mutations:
+    - id: M1
+      what: "token_matches returns true when unarmed (the pre-fix line)"
+      red: "hub::tests::access::a_published_hub_with_no_secret_refuses_every_route_that_carries_one FAILED (assertion at access.rs:112)"
+      restore: "sha256 20191354bb52bebbb00be6e1bcc272a30c60ccbde4544395362b78a9c0650c08 before and after — byte identical"
+    - id: M2
+      what: "clear_images() removed from rotate_secret"
+      red: "hub::tests::access::rotation_kills_the_old_path_and_every_image_link FAILED — 'the image token died with it' (access.rs:158)"
+      restore: "same sha256 before and after — byte identical"
+
+deviations_from_plan:
+  - id: D1
+    topic: "Polled.rotate_error does not exist"
+    why: "Polled is assembled by the poll loop from hub values; a rotation error comes from a button press in the view. A Polled field would be overwritten ~400 ms later by a hub value that does not exist."
+    instead: "State.rotate_error, set by the New link press, cleared only by a successful rotation; apply() deliberately does not touch it (comment says why). Polled carries secret + wrong_secret."
+  - id: D2
+    topic: "Access has a `version` field"
+    why: "Plan §2 shows `{ \"version\": 1, … }` in the file but §3 lists `Access { secret, created }`. The struct must carry what the file carries."
+    instead: "version: u32, serde default 1 on load, always written as 1."
+  - id: D3
+    topic: "write_atomic_private replaced write_atomic instead of joining it"
+    why: "Every write_atomic caller was a state file that REQ-10 wants private, so a second function would have left the first dead. Renamed the sessions.rs re-export with it (projects.rs, activity.rs imports follow)."
+  - id: D4
+    topic: "open_append_private is new in lib.rs"
+    why: "activity.jsonl, requests.jsonl and tunnel.log all append. `mode(0600)` only applies when the inode is created, so an existing 0644 file can only be repaired with an explicit chmod — which is what the helper does. request_log.rs's private open_append was folded in rather than duplicated."
+  - id: D5
+    topic: "flush_wrong_secret writes through append_activity + publish, not note()"
+    why: "note() always pushes to the in-memory feed, so a failed write would show a row it could not store and the delta would then appear twice. flush advances the watermark only after the append succeeded."
+  - id: D6
+    topic: "router test needs no tower"
+    why: "It drives the router over a real ephemeral listener with reqwest, which is already a dependency. Cargo.toml is unchanged — no new dependency at all."
+  - id: D7
+    topic: "Two scenes and one gate rule were added"
+    why: "settings-connection-failed is the only render where the rotation-failure row exists, so it is the only way the contrast gate can see its ink (danger.fg on layer_01 passes). The 64-hex scan makes the 'no secret in a tree dump' promise a failing check instead of a manual grep."
+  - id: D8
+    topic: "rustfmt --edition 2024 is not clean on this repo before this task"
+    why: "crates/bionichat-core/src/mcp.rs and policy.rs are not touched by this task and are not rustfmt-clean, so `rustfmt --check lib.rs` (which recurses) fails on them. All touched files pass on their own."
+    also: "Seven pre-existing lines inside touched files (registry.rs use-statement, set_policy, one assert, parse_anthropic; tunnel.rs spawn_helper signature; core main.rs skills line; request_log.rs one assert) had to be re-wrapped to satisfy the check. Formatting only, no semantic change."
+  - id: D9
+    topic: "The Connection page keeps address/port/sessions"
+    why: "Only the link itself moved out. The address row is the tunnel host (not the credential); the Credential row, Reveal, Copy and New link now live in settings/link.rs."
+
+left_out_deliberately:
+  - "Tunnel Stop / revoke (P1, probe.md: --revoke collides with the helper lock and the identity survived)"
+  - "OAuth 2.1, per-device secrets, rotation history, approvals, tool-output redaction, tools/list filtering"
+  - "~/.cache/bionichat/jobs/*.log (out of v1; a tool result there is the same stated limit)"
+  - "Any change to registry.rs's format, the hub's decision logic, or the tunnel Stop"
+  - "Restarting his app: the live check belongs to the orchestrator. My end-to-end run used a sandbox HOME and a spare port."
+  - "Windows: no mode exists, nothing added; the ACL is the only protection (unverified, Windows build untested)."
+
+limits_and_risks:
+  - "Tool RESULTS are stored verbatim in activity.jsonl and in job logs (REQ-06's stated limit). The redaction test asserts that on purpose so it cannot be mistaken for full redaction."
+  - "A leaked CURRENT link produces no local signal: the counter only sees wrong secrets, and the page says so."
+  - "The one-row-a-minute activity line is window-only; `bionichat-core --port` keeps the count in memory and writes nothing."
+  - "A row written before this version, holding a secret since rotated, cannot be scrubbed by a live-secret rule — residue, not a bug."
+  - "crates/bionichat/src/state.rs is 593 of the 600 lines the size gate allows: the next field added there needs a file split first."

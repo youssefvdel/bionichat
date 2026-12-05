@@ -1,0 +1,64 @@
+agent: builder
+status: done
+summary: >-
+  Two windows-only defects from the release build. (1) `app::state_dir` read
+  only `HOME`, which Windows does not set for a normally launched process, so
+  the hub returned "HOME is not set" and the window showed an empty app. The
+  decision is now a pure function `state_dir_from(windows, HOME, LOCALAPPDATA,
+  USERPROFILE, HOMEDRIVE+HOMEPATH)` holding every `Option<&OsStr>` value in, no
+  I/O and no env reads, so all four branches are unit-tested on Linux.
+  `state_dir()` keeps its `pub fn state_dir() -> Result<PathBuf, String>`
+  signature; it only reads the environment and creates the folder. (2) the
+  unused `std::os::windows::process::CommandExt as _` import in lib.rs is gone:
+  tokio's `Command::creation_flags` is inherent (tokio 1.54.1,
+  src/process/mod.rs:675, inside `impl Command`, gated by `cfg_windows!`), so
+  the trait import was dead on Windows and the release build warned. The
+  `#[cfg(windows)]` block and the `creation_flags` call are untouched.
+files:
+  - path: crates/bionichat-core/src/app.rs
+    change: >-
+      Added `use std::ffi::OsStr`; replaced the HOME-only `state_dir` body with
+      `NO_HOME` (one message naming all five variables), `state_dir()` (reads
+      HOME / LOCALAPPDATA / USERPROFILE / HOMEDRIVE+HOMEPATH, calls the pure
+      decision, then `create_dir_all`), `state_dir_from()` (the decision:
+      Unix -> HOME; Windows -> LOCALAPPDATA, else USERPROFILE, else
+      HOMEDRIVE+HOMEPATH, empty values count as unset) and `non_empty()`.
+      Lines 7, 18-81. Tests at 147-247 under `#[cfg(test)]`, no env mutation.
+  - path: crates/bionichat-core/src/lib.rs
+    change: >-
+      Removed the single `use std::os::windows::process::CommandExt as _;` line
+      at old line 23. `hide_window`, `const CREATE_NO_WINDOW` and
+      `command.creation_flags(CREATE_NO_WINDOW)` stay as they were.
+commands:
+  - cmd: cargo test -p bionichat-core
+    exit: 0
+  - cmd: cargo test -p bionichat
+    exit: 0
+  - cmd: cargo clippy --workspace --all-targets -- -D warnings
+    exit: 0
+  - cmd: cargo build -p bionichat
+    exit: 0
+  - cmd: cargo xwin build --release --target x86_64-pc-windows-msvc -p bionichat -p bionichat-tunnel -p core 2>&1 | tail -5
+    exit: 0
+  - cmd: rustfmt --edition 2024 --check crates/bionichat-core/src/app.rs
+    exit: 0
+  - cmd: rustfmt --edition 2024 --check --config skip_children=true crates/bionichat-core/src/lib.rs
+    exit: 0
+  - cmd: ./scripts/check-file-size.sh
+    exit: 0
+  - cmd: "cargo test -p bionichat-core app::  (mutation run: filter removed + Windows order swapped)"
+    exit: 101
+evidence:
+  - "New tests, all named: app::tests::unix_uses_home, app::tests::unix_without_home_names_every_variable_it_tried, app::tests::windows_prefers_local_app_data, app::tests::windows_falls_back_to_user_profile, app::tests::windows_falls_back_to_home_drive_and_path, app::tests::windows_home_drive_needs_both_halves, app::tests::windows_without_any_home_names_every_variable_it_tried, app::tests::empty_value_counts_as_unset. cargo test -p bionichat-core: 'test result: ok. 77 passed; 0 failed'; 8 of them are these."
+  - "cargo test -p bionichat: 18 passed (ergonomics) + 1 passed (headless), 0 failed."
+  - "cargo clippy --workspace --all-targets -- -D warnings: exit 0, zero lines matching ^(warning|error). One real finding was fixed rather than allowed: collapsible_if on the HOMEDRIVE/HOMEPATH guard, collapsed to a let-chain (edition 2024, rustc 1.99.1)."
+  - "cargo build -p bionichat: 'Finished `dev` profile ... in 0.45s', exit 0."
+  - "Windows build tail, exactly: '   Compiling bionichat-core v0.1.0 (/home/youssefvdel/Projects/Bionichat/crates/bionichat-core)' / '   Compiling bionichat v0.1.0 (/home/youssefvdel/Projects/Bionichat/crates/bionichat)' / '    Finished `release` profile [optimized] target(s) in 26.81s'. Zero warning lines in the full log; the CommandExt warning is gone."
+  - "Artifact check on the binary that build produced: target/x86_64-pc-windows-msvc/release/bionichat.exe, 36,785,664 bytes. strings finds 'LOCALAPPDATA' x2, 'USERPROFILE' x4, 'HOMEDRIVE+HOMEPATH' x1, 'state dir: no home directory' x1 - the new decision is in the shipped Windows binary, not only in the source."
+  - "Mutation proof the tests can fail: (a) non_empty's empty filter removed -> app::tests::empty_value_counts_as_unset FAILED; (b) LOCALAPPDATA and USERPROFILE priorities swapped -> app::tests::windows_prefers_local_app_data FAILED. MUTATED_EXIT=101, 2 failed / 6 passed. File restored byte-identical (cmp clean) before the acceptance run."
+  - "Tokio claim verified at the source, not from memory: ~/.cargo/registry/src/index.crates.io-*/tokio-1.54.1/src/process/mod.rs:674-681 declares `cfg_windows! { pub fn creation_flags(&mut self, flags: u32) -> &mut Command }` inside `impl Command`; Cargo.lock pins tokio 1.54.1."
+  - "rustfmt: app.rs clean standalone (exit 0). lib.rs clean with --config skip_children=true (exit 0). A plain `rustfmt --check lib.rs` walks the module tree and exits 1 on already-unformatted files that this task did not touch - hub/request_log.rs (1), mcp.rs (1), policy.rs (4), registry.rs (4), tunnel.rs (1) - with zero diffs inside lib.rs itself. Left alone: not my scope, and `cargo fmt` was off-limits."
+  - "check-file-size.sh: 'file size: every .rs under crates/ and tools/ is 600 lines or fewer', exit 0. app.rs is 247 lines, lib.rs 28."
+  - "Adjacent debt, reported and not fixed: crates/bionichat-core/src/app.rs:88 `mint()` opens `/dev/urandom`, which does not exist on Windows; it panics the first time hub/sessions.rs:87 or :129 mints a session id (reached when a deleted session id is echoed, not at startup). Needs `getrandom` or `std::random` before Windows pastes a deleted chat."
+  - "Not exercised: an actual Windows host. No msvc binary can run here, so the Windows branches are proven by the pure-function tests plus the strings evidence above; startup, folder creation and the window on Windows remain unverified at runtime."
+reasons: []

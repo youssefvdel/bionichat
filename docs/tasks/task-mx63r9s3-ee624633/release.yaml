@@ -1,0 +1,13 @@
+version: 0.1.0
+commit: 043bcf4d77ec1919b67c9da937a1b655f6ea712f
+stop_metric: >-
+  Abort the rollout if more than 0 of 50 authenticated /mcp calls in a row are
+  refused with 401 while their bearer is within its 15 minute lifetime, or if
+  any call that should be 401 (no header, revoked token) returns 200.
+canary_criterion: >-
+  The first 3 external clients each complete the full sequence (discover
+  metadata, register, authorize with PKCE S256, exchange the code, then 5
+  tools/call round trips) with 3 of 3 succeeding, and their Settings rows show
+  a last-used stamp within 60 seconds of the call.
+rollback: "bash -c 'git checkout HEAD -- Cargo.lock crates/bionichat-core crates/bionichat && git clean -fd crates/bionichat-core'"
+commander: youssefvdel

@@ -1,0 +1,5 @@
+# The bar this repo holds itself to, measured rather than eyeballed.
+# `CONSTRAINTS.md` explains each number and how it is enforced.
+too-many-lines-threshold = 100
+too-many-arguments-threshold = 6
+type-complexity-threshold = 250

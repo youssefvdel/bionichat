@@ -1,0 +1,11 @@
+# Windows link settings that must survive a caller's `RUSTFLAGS`. Cargo applies
+# target rustflags on top of the environment's, so `+crt-static` from CI and the
+# flags below reach rustc together.
+#
+# xwin ships the static CRT libraries (libcmt, libvcruntime) without the PDBs
+# their objects reference, so lld-link reports LNK4099 once per CRT object with
+# a static CRT build. That id is a missing-debug-info notice about Microsoft's
+# own objects, never about this code; silencing only it keeps every other
+# linker warning, including LNK4098 default-library conflicts, visible.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/ignore:4099"]

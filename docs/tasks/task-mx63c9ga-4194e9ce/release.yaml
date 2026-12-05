@@ -1,0 +1,6 @@
+version: 0.1.0-docs-oauth-arch
+commit: 043bcf4d77ec1919b67c9da937a1b655f6ea712f
+stop_metric: failed workspace tests greater than 0
+canary_criterion: acceptance grep checks passing at least 4 of 4
+rollback: git -C /home/youssefvdel/.evolve/worktrees/task-mx63c9ga-4194e9ce clean -fd docs/tasks/oauth
+commander: builder

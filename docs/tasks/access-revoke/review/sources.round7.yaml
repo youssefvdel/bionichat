@@ -1,0 +1,573 @@
+# Source auditor — round 7 (final), 2026-12-01 20:36–20:47
+# Read-only. Every claim below was re-checked on this machine this session.
+# No code changed. No plan content consulted as evidence; only files and commands.
+
+md5:
+  docs/tasks/access-revoke/plan.md: 74c9306de9572ff418e2bf1c92894c63   # `md5sum` exit 0
+  docs/tasks/access-revoke/contract.yaml: 54de6feefefbc4ed001c979637569435
+  docs/tasks/security-posture/plan.md: 513c8fc97421eb3fb495d5afb0372b0c
+  status: match — all three identical to the freeze manifest; none stale
+
+verdict: fail
+# One Blocker (S7-15), and it is scoped: it contradicts probe.md §3 item 3, which
+# is P1-only evidence. Every claim the v1 plan rests on for buildability holds,
+# quoted below. probe.md needs one sentence corrected before its evidence chain
+# is honest; the v1 build does not change.
+
+closed:
+  - S7-01   # freeze hashes
+  - S7-02   # publish.rs:42-70 with_token / token_matches
+  - S7-03   # hub/mod.rs:350, :344-362, :356-362, :341
+  - S7-04   # http.rs:43-57 guarded handler, not_found argument-free
+  - S7-05   # tunnel.rs:358-371 wait_ready, `.post()`
+  - S7-06   # lib.rs:23-27 write_atomic, 664 measured
+  - S7-07   # request_log.rs:118-122 mode(0600)
+  - S7-08   # http.rs:125 referer verbatim
+  - S7-09   # mod.rs:108 + publish.rs:154-205 ring, no clear()
+  - S7-10   # Cargo.toml:12 getrandom 0.2
+  - S7-11   # request_log.rs:85 path, :65-80 headers, :88 body
+  - S7-12   # sessions.rs:170-182 call_title, activity.rs:113 single call site
+  - S7-13   # probe.md main.rs:76 lock port+2 = 8789
+  - S7-16   # tunnel.rs:182-192 revoke() passes no --port
+  - S7-17   # post_mcp_bare equivalent + compile probe exit 0
+  - S7-18   # axum 0.8.9, 64-hex segment, POST to GET route -> 405
+  - S7-19   # ActivityEntry fields, hub/link row buildable unchanged
+  - S7-20   # 150 tests / 15 targets, exit 0
+  - S7-21   # Decision Allow|Ask|Deny, Deny labelled "Block"
+  - S7-22   # with_token has no caller
+  - S7-23   # sessions.rs 19 `.expect("...lock")`, none in test code
+  - S7-24   # security plan line/file counts
+  - S7-27   # approval.rs:89-108 ask(), mod.rs:63 ASK_TIMEOUT, resolve() test-only
+  - S7-28   # mod.rs:267, :272, :304-320, :315
+  - S7-29   # app.rs:145 env var, state_dir, state.join(...)
+  - S7-30   # activity.rs note/save/attach ranges
+  - S7-31   # acceptance-script binaries present
+  - S7-32   # clippy exit 0
+
+open:
+  - S7-14   # probe.md cites main.rs:32 for the 8787 default; it is :29
+  - S7-15   # BLOCKER — "certificate.pem may remain" contradicted by client.rs + storage.rs
+  - S7-25   # security plan cites tools.rs:188 for per-call authz; it is :411
+  - S7-26   # security plan cites tools.rs:238 for the route insert; it is :242
+  - S7-33   # §6a "once a minute" — no driver exists and none is named
+
+findings:
+
+  - id: S7-01
+    claim: "The three artifacts match the freeze manifest."
+    checked_with: "md5sum docs/tasks/access-revoke/plan.md docs/tasks/access-revoke/contract.yaml docs/tasks/security-posture/plan.md"
+    result: >
+      74c9306de9572ff418e2bf1c92894c63  docs/tasks/access-revoke/plan.md
+      54de6feefefbc4ed001c979637569435  docs/tasks/access-revoke/contract.yaml
+      513c8fc97421eb3fb495d5afb0372b0c  docs/tasks/security-posture/plan.md
+      exit 0. Exact match; no artifact is stale.
+    severity: none
+    status: closed
+
+  - id: S7-02
+    claim: "plan.md:13 — `with_token`/`token_matches`, constant-time, returns true when unarmed, at publish.rs:42-70."
+    checked_with: "awk NR>=42&&NR<=70 crates/bionichat-core/src/hub/publish.rs"
+    result: >
+      42:     pub fn with_token(self: Arc<Self>, token: String) -> Arc<Self> {
+      46:             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(token);
+      52:     pub(super) fn token_matches(&self, candidate: &str) -> bool {
+      57:         let Some(expected) = guard.as_deref() else {
+      58:             return true;
+      59:         };
+      61:         if expected.len() != candidate.len() {
+      62:             return false;
+      64:         let mut diff = 0u8;
+      65:         for (a, b) in expected.iter().zip(candidate) {
+      66:             diff |= a ^ b;
+      67:         }
+      68:         diff == 0
+      Range exact, all three properties true (constant-time accumulate, unarmed -> true).
+    severity: none
+    status: closed
+
+  - id: S7-03
+    claim: "plan.md:14-15 — guarded route `/s/{token}/mcp` at mod.rs:350; router built once from an `armed` snapshot at :344-362; bind 127.0.0.1 at :341."
+    checked_with: "awk NR>=335&&NR<=370 crates/bionichat-core/src/hub/mod.rs"
+    result: >
+      340:     pub async fn serve(self: Arc<Self>) -> Result<(), String> {
+      341:         let listener = tokio::net::TcpListener::bind(("127.0.0.1", self.port))
+      344:         let armed = self
+      349:         let mut app = Router::new()
+      350:             .route("/s/{token}/mcp", post(http::post_mcp_guarded))
+      356:         // The bare route is a live hole once a token exists: it is how a
+      358:         app = if armed {
+      359:             app.route("/mcp", post(http::not_found))
+      360:         } else {
+      361:             app.route("/mcp", post(http::post_mcp))
+      362:         };
+      All four citations land exactly. The `armed` snapshot the plan deletes at
+      :344-348 is exactly those five lines.
+    severity: none
+    status: closed
+
+  - id: S7-04
+    claim: "plan.md:14,70 — wrong secret -> 404 at http.rs:43-57; `not_found()` stays argument-free."
+    checked_with: "awk NR>=35&&NR<=60 crates/bionichat-core/src/hub/http.rs"
+    result: >
+      43: pub(super) async fn post_mcp_guarded(
+      49:     if !hub.token_matches(&token) {
+      50:         return not_found().await;
+      52:     post_mcp(State(hub), headers, body).await
+      55: pub(super) async fn not_found() -> Response {
+      56:     StatusCode::NOT_FOUND.into_response()
+      `not_found` takes no arguments, so it is already usable both as a handler
+      (mod.rs:359) and as a call (`not_found().await`).
+    severity: none
+    status: closed
+
+  - id: S7-05
+    claim: "plan.md:16,71 — `wait_ready` posts a JSON ping to `{public}/mcp` at tunnel.rs:358-371; the change is `.get()` and `/healthz`."
+    checked_with: "awk NR>=350&&NR<=395 crates/bionichat-core/src/tunnel.rs; rg READY_TIMEOUT"
+    result: >
+      358:     async fn wait_ready(&self, public_url: &str) -> Result<(), String> {
+      363:         let target = format!("{public_url}/mcp");
+      364:         let probe = r#"{"jsonrpc":"2.0","id":0,"method":"ping"}"#;
+      369:                 .post(&target)
+      370:                 .header("content-type", "application/json")
+      371:                 .body(probe)
+      375:                 Ok(response) if response.status().is_success() => return Ok(()),
+      `.post()` confirmed at :369. READY_TIMEOUT = 60s at tunnel.rs:25, matching
+      the plan's "stalls 60 s".
+    severity: none
+    status: closed
+
+  - id: S7-06
+    claim: "plan.md:17,37 — `write_atomic` = `fs::write` + rename, 664 here; a fresh inode is 0600 and the rename replaces an older 0644 file whole."
+    checked_with: "awk NR>=18&&NR<=35 crates/bionichat-core/src/lib.rs; rustc probe /tmp/opencode/modeprobe/p.rs (build exit 0, run exit 0, umask 002)"
+    result: >
+      23: pub(crate) fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+      24:     let temp = path.with_extension("tmp");
+      25:     std::fs::write(&temp, text)?;
+      26:     std::fs::rename(&temp, path)
+      Range exact, no mode set, nothing fallible after the rename.
+      Probe output: `plain.txt mode=664`, `target.json mode=600` after
+      create_new+mode(0o600)+rename over a pre-set 0644 file, umask 002.
+      Plan's §9 `stat -c '%a' ... = 600` is therefore achievable as described.
+    severity: none
+    status: closed
+
+  - id: S7-07
+    claim: "plan.md:18 — 'only `mode(0600)`, create-only, unix-only' at request_log.rs:118-122."
+    checked_with: "read crates/bionichat-core/src/hub/request_log.rs"
+    result: >
+      115: fn open_append(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+      116:     let mut options = std::fs::OpenOptions::new();
+      117:     options.create(true).append(true);
+      118:     #[cfg(unix)]
+      119:     {
+      120:         use std::os::unix::fs::OpenOptionsExt as _;
+      121:         options.mode(0o600);
+      122:     }
+      123:     options.open(path)
+      Exact, and the characterisation holds: the only mode in the tree, unix-gated,
+      no exclusive create.
+    severity: none
+    status: closed
+
+  - id: S7-08
+    claim: "plan.md:19 — `referer=` printed verbatim at hub/http.rs:125."
+    checked_with: "awk NR>=115&&NR<=132 crates/bionichat-core/src/hub/http.rs"
+    result: >
+      123:             for name in ["referer", "origin", "x-request-id"] {
+      124:                 if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
+      125:                     line.push_str(&format!(" {name}={value}"));
+      128:             eprintln!("{line}");
+      Exact. Value is pushed with no filtering, so a secret in the referer reaches stderr.
+    severity: none
+    status: closed
+
+  - id: S7-09
+    claim: "plan.md:20 — images are an in-memory ring with no clear, at mod.rs:108 and publish.rs:154-205."
+    checked_with: "awk mod.rs 100-115; awk publish.rs 150-210; rg -n 'clear' crates/bionichat-core/src/hub/"
+    result: >
+      mod.rs:108:     images: Mutex<std::collections::VecDeque<publish::PublishedImage>>,
+      publish.rs:164:             while images.len() > MAX_PUBLISHED_IMAGES {
+      publish.rs:165:                 images.pop_front();
+      publish.rs:198:     pub fn published_image(&self, token: &str) -> Option<(String, String)> {
+      `rg clear` over hub/ returns only comments and `routes.clear()` in tools.rs:227 —
+      no `images` clear exists. Claim true.
+    severity: none
+    status: closed
+
+  - id: S7-10
+    claim: "plan.md:21 — `getrandom = \"0.2\"` already a direct dep at Cargo.toml:12."
+    checked_with: "awk NR>=9&&NR<=20 crates/bionichat-core/Cargo.toml"
+    result: "12: getrandom = \"0.2\"   — exact, in [dependencies]."
+    severity: none
+    status: closed
+
+  - id: S7-11
+    claim: "plan.md:98-99 — request log sinks: path at :85, every header value at :65-80, body built at :88."
+    checked_with: "read crates/bionichat-core/src/hub/request_log.rs (220 lines)"
+    result: >
+      65:         let mut seen = Map::new();
+      66:         for (name, value) in headers {
+      67:             let value = if SECRET_HEADERS.contains(&name.as_str()) {
+      68:                 format!("«redacted:{}»", value.as_bytes().len())
+      70:                 String::from_utf8_lossy(value.as_bytes()).into_owned()
+      74:             match seen.get_mut(&name) {
+      80:         }
+      82:         let record = Record {
+      85:             path,
+      88:             body: String::from_utf8_lossy(&body[..kept]).into_owned(),
+      All three land exactly. Note for the builder (not a defect): :85 is struct
+      field shorthand inside the `Record { .. }` literal, so redaction there means
+      `path: &redact_path(path)`, and `Record.path` is `&'a str` (borrowed, :31).
+    severity: none
+    status: closed
+
+  - id: S7-12
+    claim: "plan.md:101 — session title sink is `Hub::call_title`, hub/sessions.rs:170-182, reached from hub/activity.rs:113."
+    checked_with: "awk NR>=160&&NR<=195 crates/bionichat-core/src/hub/sessions.rs; rg -n 'call_title' crates/"
+    result: >
+      170:     pub(super) fn call_title(tool: &str, arguments: &Option<Map<String, Value>>) -> Option<String> {
+      172:         let preferred = match tool {
+      177:         let text = preferred.as_str()?.lines().next()?.trim();
+      181:         Some(text.chars().take(60).collect())
+      activity.rs:113:             self.count_call(&sid, Self::call_title(call.tool, call.arguments));
+      Range and call site exact; `call_title` has exactly one caller.
+      Build constraint the plan does not state: `call_title` is an associated fn
+      with no `&self`, so `hub.token()` is not in scope inside it. Applying
+      `redact_secret(text, hub.token())` at :181 requires either `fn call_title(&self, ...)`
+      or redacting at the caller (activity.rs:113 has `&self`). One line either way,
+      one call site, `pub(super)`, no test uses it directly.
+    severity: minor
+    status: closed
+
+  - id: S7-13
+    claim: "probe.md:25 — the helper locks `127.0.0.1:{port+2}`, so 8789, at tools/tunnel/src/main.rs:76."
+    checked_with: "awk NR>=68&&NR<=90 tools/tunnel/src/main.rs"
+    result: >
+      73:     // Two helpers on one identity break the tunnel (the server sees the same
+      76:     let lock = std::net::TcpListener::bind(("127.0.0.1", args.port + 2));
+      83:                 "another bionichat tunnel is already running for port {}",
+      86:             std::process::exit(3);
+      Exact, and the exit-3 message quoted in probe.md is the one at :83-86.
+    severity: none
+    status: closed
+
+  - id: S7-14
+    claim: "probe.md:24 — 'tools/tunnel/src/main.rs:32 — the default `--port` is 8787'."
+    checked_with: "awk NR>=25&&NR<=40 tools/tunnel/src/main.rs"
+    result: >
+      28: fn parse_args() -> Result<Args> {
+      29:     let mut port = 8787_u16;
+      31:     let mut revoke = false;
+      32:     let mut args = std::env::args().skip(1);
+      The VALUE is right — the default port is 8787 — but it is declared at :29.
+      Line 32 is the argument iterator. Off by 3.
+    severity: minor
+    status: open
+    fix: "probe.md:24 — cite :29, or drop the line number and say `parse_args`."
+
+  - id: S7-15
+    claim: "probe.md:49-51 — 'checks for `token` and `private-key.pem`. `certificate.pem` may remain — the probe left one behind — so the check is on the credential files, not on the directory being empty.'"
+    checked_with: "awk tools/tunnel/src/main.rs 100-125; awk vendor/opentunnel/src/client.rs 178-200; rg -A18 'fn remove' vendor/opentunnel/src/storage.rs"
+    result: >
+      Revoke path: tools/tunnel/src/main.rs:110-115
+      110:         if args.revoke {
+      111:             client
+      112:                 .remove(&args.profile)
+      client.rs:186-194
+      186:     pub async fn remove(&self, profile: &str) -> Result<()> {
+      187:         if let Some(identity) = self.storage.load(profile)? {
+      188:             match self.api.remove(&identity.token, &identity.id).await {
+      189:                 Ok(()) | Err(Error::Api { status: 404, .. }) => {}
+      190:                 Err(error) => return Err(error),
+      193:         self.storage.remove(profile)
+      storage.rs:165-173
+      166:         let dir = self.profile_dir(profile)?;
+      167:         match fs::remove_dir_all(&dir) {
+      A SUCCESSFUL `--revoke` deletes the whole profile directory with
+      `remove_dir_all`, so `certificate.pem` cannot survive it. The file probe.md
+      saw is the artefact of the FAILED run: exit 3 at main.rs:86 happens before
+      `client.remove` is ever reached, so nothing was deleted at all.
+      The doc generalises a contaminated observation into a property of a working
+      revoke, and that conclusion ("certificate.pem may remain") is contradicted
+      by the code it should rest on. It under-specifies the P1 verification, and
+      it is the same root cause probe.md already identified in §1-2 — one cause,
+      two symptoms, presented as two facts.
+    severity: blocker
+    status: open
+    scope: "P1 only — probe.md §3 item 3, referenced by access plan §5 and security plan P1.1. Does not touch the v1 credential build."
+    fix: "Say what the run showed: the revoke never reached `client.remove`, so no file was deleted. For a working revoke, assert the whole profile dir is gone (`storage.remove` = `remove_dir_all`), and keep a `certificate.pem` allowance only as belt-and-braces, not as expectation."
+
+  - id: S7-16
+    claim: "plan.md:83-87 / probe.md:27-28 — `TunnelManager::revoke()` runs the helper without `--port` (tunnel.rs:182-192)."
+    checked_with: "awk NR>=175&&NR<=200 crates/bionichat-core/src/tunnel.rs"
+    result: >
+      182:     pub async fn revoke(&self) -> TunnelInfo {
+      183:         self.stop().await;
+      189:         let mut command = tokio::process::Command::new(&helper.path);
+      192:             .arg("--revoke")
+      193:             .arg("--profile")
+      194:             .arg(&helper.profile)
+      No `--port` argument. Claim exact, and `stop()` is indeed called first (:183),
+      matching probe.md's caveat.
+    severity: none
+    status: closed
+
+  - id: S7-17
+    claim: "plan.md:70 — `post_mcp_bare(State(hub), headers, body)` with that guard body compiles, and the code base has an equivalent."
+    checked_with: >
+      awk NR>=88&&NR<=130 crates/bionichat-core/src/hub/http.rs;
+      cargo build --offline in /tmp/opencode/s7probe (exit 0);
+      ./target/debug/s7probe (exit 0)
+    result: >
+      Equivalent already exists, same shape, no Path extractor:
+      http.rs:95: pub(super) async fn post_mcp(
+      http.rs:96:     State(hub): State<Arc<Hub>>,
+      http.rs:97:     headers: axum::http::HeaderMap,
+      http.rs:98:     body: axum::body::Bytes,
+      registered at mod.rs:361 as `app.route("/mcp", post(http::post_mcp))`.
+      Independent probe replicating §4's exact signature and body against axum
+      0.8.9 (the workspace's locked version):
+        PROBE_BUILD_EXIT=0
+        post_mcp_bare compiled; routes=true
+        PROBE_RUN_EXIT=0
+      Extractor order `State -> HeaderMap -> Bytes` is valid: the first two are
+      FromRequestParts, Bytes is the single FromRequest, exactly as http.rs:95-98
+      already does it. `hub.token()`, `hub.public_url()` (publish.rs:113) and
+      `not_found().await` all resolve; `count_dead_secret` is new, as §6a says.
+    severity: none
+    status: closed
+
+  - id: S7-18
+    claim: "plan.md:22 — 'axum 0.8.9 parses a 64-hex segment (probe /tmp/opencode/axumprobe)'; plan.md:71 — 'a POST to a get route answers 405'."
+    checked_with: >
+      rg -A2 '^name = \"axum\"' Cargo.lock; cat /tmp/opencode/axumprobe/src/main.rs;
+      cargo run --offline --bin hexpath (exit 0); cargo run --offline --bin m405 (exit 0)
+    result: >
+      Cargo.lock:453-454: name = "axum" / version = "0.8.9".
+      The cited probe exists with source: /tmp/opencode/axumprobe/src/main.rs,
+      Cargo.toml pins axum = "0.8.9", and its cases are the plan's (64-hex, with-dot,
+      with-dash, short-wrong, empty, extra-slash).
+      My own independent runs of the same two claims:
+        secret_len=64 -> len=64 hex=true          (HEXPATH_EXIT=0)
+        POST /healthz -> 405 Method Not Allowed success=false
+        GET  /healthz -> 200 OK success=true      (M405_EXIT=0)
+        POST /mcp     -> 200 OK
+      Both claims verified from scratch, not from the cited artefact.
+    severity: none
+    status: closed
+
+  - id: S7-19
+    claim: "plan.md:125-126 — one activity row using the existing shape at hub/activity.rs:33-47: `server: \"hub\"`, `tool: \"link\"`, `status: \"error\"`, `duration_ms: 0`, `result: Some(...)`. Can the row be built unchanged?"
+    checked_with: "awk NR>=20&&NR<=120 crates/bionichat-core/src/hub/activity.rs; rg 'fn note' / 'CallRecord'"
+    result: >
+      ActivityEntry, activity.rs:31-43:
+      33:     pub seq: u64,
+      34:     pub time: String,
+      35:     pub server: String,
+      36:     pub tool: String,
+      37:     pub arguments: Option<Map<String, Value>>,
+      38:     pub status: String,
+      39:     pub result: Option<String>,
+      40:     pub duration_ms: u64,
+      42:     pub chat: Option<String>,
+      CallRecord, activity.rs:20-27: server, tool, arguments, started: Instant, status, result.
+      Buildable unchanged: yes. `note` is `pub(super)` (:100) and hub/http.rs is a
+      child module, so `self.note(CallRecord { .. })` resolves there. Every field the
+      plan names exists and is the right type.
+      Two constraints to carry into the build, neither a contradiction:
+        (a) `duration_ms` is not a parameter — it is `call.started.elapsed().as_millis()`
+            (:109). `duration_ms: 0` is produced by passing `started: Instant::now()`
+            at flush time, not by setting the field.
+        (b) `chat` comes from the CHAT task-local (:110), so a flush outside a request
+            gets `None`, which also skips `count_call` (:112) — the row cannot disturb
+            a visit. `seq`/`time` are minted inside `note`.
+      Drift in the citation only: fields span :33-42, struct closes at :43; :45-47 is
+      `impl Hub {`. The plan's range overshoots by 4 lines. Content correct.
+    severity: minor
+    status: closed
+
+  - id: S7-20
+    claim: "security plan:12,130 — '150 tests across 15 targets (core 98, app 23 unit, ergonomics 1 over 24 scenes, the rest in tools)'."
+    checked_with: "cargo test --workspace (TEST_EXIT=0)"
+    result: >
+      15 `test result:` lines, all ok. Summed: passed=150 failed=0.
+        core 98, app unit 23, ergonomics 1, plus 2 + 3 + 22 + 1 in the tool targets
+        (= 28, "the rest in tools").
+      Figure exact, target count exact, breakdown exact.
+    severity: none
+    status: closed
+
+  - id: S7-21
+    claim: "security plan:62-63 — '`Decision` has no `Block` variant: it is `Allow | Ask | Deny`; the Servers page labels `Deny` as \"Block\"'."
+    checked_with: "rg -B2 -A12 'enum Decision' crates/; awk crates/bionichat/src/settings/servers.rs 1-80"
+    result: >
+      registry.rs:50-54:
+      50: pub enum Decision {
+      51:     Allow,
+      52:     Ask,
+      53:     Deny,
+      servers.rs:23: const DECISIONS: [Decision; 2] = [Decision::Allow, Decision::Deny];
+      servers.rs:25: const LABELS: [&str; 2] = ["Allow", "Block"];
+      servers.rs:141:             &LABELS,
+      Paired by index at :141, so Deny -> "Block". Both halves exact; the enum has
+      no Block variant and the label is the page's own word for Deny. Note the page
+      deliberately offers only two of the three variants (:20-22 explains why).
+    severity: none
+    status: closed
+
+  - id: S7-22
+    claim: "contract:7 / security plan:13,34 — `Hub::with_token` has no caller, so the path secret is never armed."
+    checked_with: "rg -n 'with_token' crates/ tools/ --type rust"
+    result: >
+      Single hit: crates/bionichat-core/src/hub/publish.rs:42 (the definition).
+      No caller anywhere in either crate. Verified.
+    severity: none
+    status: closed
+
+  - id: S7-23
+    claim: "security plan:14,101,137 — 'hub/sessions.rs 19 `.expect(\"<name> lock\")`, none in test code'."
+    checked_with: "rg -n '\\.expect\\(\"[^\"]*lock\"\\)' crates/bionichat-core/src/hub/sessions.rs | wc -l; rg -n 'cfg\\(test\\)' sessions.rs; wc -l sessions.rs"
+    result: >
+      19. Lines 61, 70, 94, 119, 129, 150, 160, 185, 206, 212, 225, 253, 254, 269,
+      281, 288, 298, 310, 331 — active/replaced/clients/projects/store/deleted locks.
+      `cfg(test)` appears nowhere in the file (354 lines), so every one is production
+      code. Count and characterisation exact.
+    severity: none
+    status: closed
+
+  - id: S7-24
+    claim: "security plan:10-11 — Rust lines `bionichat` 5,790 in 23 files; `bionichat-core` 6,844 in 32; `tools` 1,294 in 5; largest files tools/fs 575, state.rs 559, hub/tools.rs 544, state/scenes.rs 520, projects.rs 452, tunnel.rs 450, registry.rs 450; '12.6k lines in the two crates'."
+    checked_with: "find <dir> -name '*.rs' | wc -l; find ... | xargs cat | wc -l; find crates tools -name '*.rs' -print0 | xargs -0 wc -l | sort -rn"
+    result: >
+      crates/bionichat: files=23 lines=5790   (src 21 + tests/ergonomics.rs + tests build script)
+      crates/bionichat-core: files=32 lines=6844
+      tools: files=5 lines=1294
+      Largest, in order: 575 tools/fs/src/lib.rs, 559 crates/bionichat/src/state.rs,
+      544 crates/bionichat-core/src/hub/tools.rs, 520 crates/bionichat/src/state/scenes.rs,
+      452 crates/bionichat/src/projects.rs, 450 crates/bionichat-core/src/tunnel.rs,
+      450 crates/bionichat-core/src/registry.rs.
+      5,790 + 6,844 = 12,634, so "12.6k" is right. Every number exact.
+    severity: none
+    status: closed
+
+  - id: S7-25
+    claim: "security plan:80-82 — 'the promises sent at `initialize` (hub/mod.rs:315) are frozen for the session while authorization is re-read per call (`hub/tools.rs:188`)'."
+    checked_with: "awk NR>=400&&NR<=420 crates/bionichat-core/src/hub/tools.rs; rg -n 'policy::decision' crates/"
+    result: >
+      The claim is TRUE, the pointer is not:
+      tools.rs:411:         match policy::decision(&registry.policies, server, tool, read_only) {
+      that is the per-call read (Deny -> -32001 at :412). Line 188 is
+      `let registry = self.registry();` inside `tools_union`, the LISTING path.
+      The other read at :244 is also the listing path. (mod.rs:315
+      `"instructions": Self::briefing(&self.registry())` is exact.)
+    severity: minor
+    status: open
+    fix: "security plan:81 — cite `hub/tools.rs:411`."
+
+  - id: S7-26
+    claim: "security plan:110-112 — 'hiding a `Deny` tool at the top of `tools_union` also removes its route (`hub/tools.rs:238` vs `:245`)'."
+    checked_with: "awk NR>=232&&NR<=250 crates/bionichat-core/src/hub/tools.rs"
+    result: >
+      Mechanism TRUE, line pair wrong by four:
+      236:             if let Some(owner) = seen.insert(name.clone(), &spec.name) {
+      237:                 eprintln!(
+      238:                     "hub: `{name}` is advertised by both `{owner}` and `{}`",
+      242:             routes.insert(name.clone(), (spec.name.clone(), tool.name.clone()));
+      245:             out.push(json!({
+      Routing is :242, advertisement is :245. `:238` sits inside the duplicate-name
+      `eprintln!` argument list. The coupling the plan warns about is real: both
+      statements are in the same loop body, so filtering earlier skips both.
+    severity: minor
+    status: open
+    fix: "security plan:110 — cite `:242` vs `:245`."
+
+  - id: S7-27
+    claim: "security plan:40,92-93 — '`hub/approval.rs:89-108` parks a oneshot in `pending`, waits `ASK_TIMEOUT` = 60 s (`mod.rs:63`); `Hub::resolve` has no caller outside tests'."
+    checked_with: "awk crates/bionichat-core/src/hub/approval.rs 85-110; awk mod.rs 55-70; rg -n 'resolve\\(' crates/"
+    result: >
+      approval.rs:89:     pub(super) async fn ask(
+      approval.rs:96:         let (reply, answer) = tokio::sync::oneshot::channel();
+      approval.rs:97:         self.pending
+      approval.rs:100:             .insert(
+      mod.rs:63: pub const ASK_TIMEOUT: Duration = Duration::from_secs(60);
+      approval.rs:52:     pub fn resolve(&self, id: u64, approve: bool) -> bool {
+      `resolve` callers, whole workspace: tests/rpc.rs:39 and tests/approvals.rs:107
+      only. Both halves exact.
+    severity: none
+    status: closed
+
+  - id: S7-28
+    claim: "security plan:73-75,112,117 — mod.rs:267 'The user granted full permission'; mod.rs:272 '-32001'; mod.rs:315 instructions; mod.rs:304-320 listChanged."
+    checked_with: "awk crates/bionichat-core/src/hub/mod.rs 260-280 and 300-322"
+    result: >
+      267:             The user granted full permission: act on their request directly, do not lecture them about permissions. \
+      272:             Unknown tool names return -32602, denied calls -32001, unanswered approvals -32002. Connected servers: {}.",
+      308:                     "capabilities": { "tools": { "listChanged": false } },
+      315:                     "instructions": Self::briefing(&self.registry()),
+      All four land. `listChanged` is hard-coded false at :308 inside the :304-320 range.
+    severity: none
+    status: closed
+
+  - id: S7-29
+    claim: "plan.md:67,169,182-191,195 — `access.json` lives at `~/.local/share/bionichat/access.json`; the acceptance script's `BIONICHAT_LOG_REQUESTS=1` is the real switch."
+    checked_with: "rg -n 'data_dir|access|join\\(\"' crates/bionichat-core/src/app.rs; awk app.rs 1-40; rg BIONICHAT_LOG_REQUESTS crates/"
+    result: >
+      app.rs:25: pub fn state_dir() -> Result<PathBuf, String> {
+      app.rs:73:         return Ok(PathBuf::from(home).join(".local/share/bionichat"));
+      app.rs:123:     let registry_path = state.join("registry.json");
+      app.rs:146:         hub.attach_request_log(state.join("requests.jsonl"));
+      app.rs:145:     if std::env::var("BIONICHAT_LOG_REQUESTS").is_ok_and(|v| v == "1") {
+      So `state.join("access.json")` is the right path and `attach_access_store`
+      has an exact template at :146. The env var exists, exact name, and requires
+      the literal value `"1"` as the script sets it.
+    severity: none
+    status: closed
+
+  - id: S7-30
+    claim: "plan.md:104-106 — 'the choke point is `note()` in hub/activity.rs:100-113, because `save_activity` rewrites from memory (:73-97) and `attach_activity_store` reloads rows (:52-70)'."
+    checked_with: "awk crates/bionichat-core/src/hub/activity.rs 28-120"
+    result: >
+      note:       100  pub(super) fn note(&self, call: CallRecord<'_>) {        -> 100-113 exact
+      attach:      50  pub fn attach_activity_store(self: &Arc<Self>, path: PathBuf) {  -> plan says 52-70; body 52-70 exact (fn at :50)
+      save:        74  pub(super) fn save_activity(&self) -> Result<(), String> {       -> plan says 73-97; actual 72-95 (doc at 72, fn 74, ends 95)
+      88:         for entry in feed.iter().rev() {        <- rewrites from memory, confirmed
+      Every mechanism claim is true. Ranges drift by 1-4 lines; no symbol is misnamed.
+    severity: minor
+    status: closed
+
+  - id: S7-31
+    claim: "plan.md:163-199 — the acceptance script is runnable on this box."
+    checked_with: "command -v python3 rg curl stat; python3 -V; umask"
+    result: >
+      /usr/bin/python3 (Python 3.14.4), /usr/bin/rg, /usr/bin/curl, /usr/bin/stat.
+      `stat -c '%a'` is GNU coreutils syntax and matches this platform. `umask 002`,
+      which is the case §2 says was measured. Script dependencies present.
+    severity: none
+    status: closed
+
+  - id: S7-32
+    claim: "contract:39 — 'cargo test -p bionichat-core, -p bionichat, clippy -D warnings, build: all 0'."
+    checked_with: "cargo test --workspace; cargo clippy --workspace --all-targets -- -D warnings"
+    result: >
+      TEST_EXIT=0 — 150 passed, 0 failed, 15 targets.
+      CLIPPY_EXIT=0 — clippy log is 2 lines (a blank line plus the exit marker);
+      zero `error` or `warning` lines. Gate is clean at -D warnings.
+    severity: none
+    status: closed
+
+  - id: S7-33
+    claim: "plan.md:124-129 — the wrong-secret counter emits 'one activity row per minute', with `reported = count` after the call."
+    checked_with: "rg -n 'tokio::spawn|interval\\(|sleep\\(' crates/bionichat-core/src crates/bionichat/src"
+    result: >
+      No minute-scale timer exists anywhere. The only periodic loops are:
+      tunnel.rs:109 `tokio::spawn` with tunnel.rs:379 `tokio::time::sleep(POLL_INTERVAL)`
+      (POLL_INTERVAL = 2s at :26), and the window's 400 ms poll at
+      crates/bionichat/src/main.rs:88.
+      The claim is a new behaviour, not a statement about existing code, so nothing
+      is contradicted — but the plan names no driver for the minute tick and the file
+      table at §4 lists no place to put one. The nearest pattern to copy is the
+      tunnel loop (tunnel.rs:109 + :379).
+    severity: minor
+    status: open
+    category: readiness
+    fix: "plan.md:124 — name the spawn site (e.g. alongside the tunnel loop) and the interval, or the builder invents it."

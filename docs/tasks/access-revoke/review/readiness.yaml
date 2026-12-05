@@ -1,0 +1,311 @@
+reviewer: readiness
+round: 1
+verdict: fail
+findings:
+  - id: R-01
+    severity: Blocker
+    where: "plan.md §4/§8 vs crates/bionichat-core/src/tunnel.rs:358-385 (wait_ready, target at :363)"
+    problem: >
+      Arming the secret kills the tunnel's own readiness probe. `wait_ready` posts
+      `{"method":"ping"}` to `format!("{public_url}/mcp")` and requires
+      `status.is_success()`. Once armed, that route answers 404 (mod.rs:358-362), so
+      the probe retries for READY_TIMEOUT (60 s), returns Err, and `start()` calls
+      `self.stop().await` (tunnel.rs:301) — the helper is killed. `start()` still
+      returns `TunnelInfo{status:"error", public_url: Some(url)}`, so main.rs:73-74
+      publishes a URL whose helper is dead: the window shows a link that resolves to
+      nothing, every launch stalls 60 s, and REQ-01/REQ-05 can never be observed. The
+      plan does not mention `wait_ready` or `tunnel.rs` at all.
+    fix: >
+      Add `tunnel.rs` to the Changed list and thread the secret into the probe:
+      `pub async fn start(&self, hub_port: u16, secret: &str) -> TunnelInfo` and
+      `async fn wait_ready(&self, public_url: &str, secret: &str)` with
+      `let target = format!("{}/s/{secret}/mcp", public_url.trim_end_matches('/'));`.
+      Update the one caller (crates/bionichat/src/main.rs:72) and add a unit test that
+      a hub armed with `"a"*64` refuses the bare path and accepts `/s/<secret>/mcp`.
+
+  - id: R-02
+    severity: Blocker
+    where: "plan.md §4 item 2 (line 61-63): 'send `--revoke` to the tunnel helper through the existing supervisor'"
+    problem: >
+      The supervisor has no command channel. The helper's stdin is a liveness lifeline,
+      not an RPC: `TunnelManager::spawn_helper` pipes stdin only so the helper exits
+      when the app does (tunnel.rs:307-309), and the helper just blocks on
+      `stdin.read()` and exits on EOF (tools/tunnel/src/main.rs:93-106). There is
+      nothing to "send `--revoke`" to. What actually exists is
+      `TunnelManager::revoke()` (tunnel.rs:182-219), which already does stop → run
+      `<helper> --revoke --profile <p>` with a 30 s timeout → `TunnelInfo::off()`, and
+      it has no caller today. A builder following the plan literally would invent a
+      stdin protocol against a process that never reads commands.
+    fix: >
+      Replace the sentence with: "Take link down calls `TunnelManager::revoke()`; it
+      kills the child, runs the helper with `--revoke --profile`, and leaves the
+      manager `off`. No restart." Do not describe a stdin command.
+
+  - id: R-03
+    severity: Blocker
+    where: "plan.md §3 wiring table (no row for crates/bionichat/src/main.rs) vs crates/bionichat/src/main.rs:70-81"
+    problem: >
+      The UI cannot reach the tunnel. `TunnelManager` is constructed as a local inside
+      a detached `tokio::spawn` that then parks on `std::future::pending()`
+      (main.rs:71-80); no `static`, no field, nothing handed to the window. A "Take
+      link down" button has no object to call, so REQ-05 cannot be implemented without
+      inventing an ownership scheme — and `crates/bionichat/src/main.rs` is missing
+      from the plan's Changed list (§7) and from the wiring table (§3), which is the
+      only place the tunnel is started.
+    fix: >
+      Add to plan §3 a row: `state.rs` gets
+      `pub static TUNNEL: std::sync::OnceLock<bionichat_core::TunnelManager> = OnceLock::new();`
+      set before `start()` in main.rs (`let _ = TUNNEL.set(TunnelManager::new(log));`,
+      then `TUNNEL.get()` inside the task); the Connection page calls
+      `TUNNEL.get().ok_or("no tunnel")?.revoke().await` through the same blocking
+      bridge the Copy press already uses. Add `crates/bionichat/src/main.rs` to §7.
+
+  - id: R-04
+    severity: Blocker
+    where: "plan.md §2 lines 37 and 43: 'mode 600 (OpenOptionsExt ...)' + 'Atomic write through the existing write_atomic helper'"
+    problem: >
+      The two instructions contradict the code. `write_atomic` (crates/bionichat-core/src/lib.rs:23-27)
+      is `std::fs::write(&temp, text)?` then `rename` — the temp file is created with
+      the process umask (0644), never 0600, and the mode is set only in
+      `request_log.rs:115-124` for the append path. Following the plan's "use
+      write_atomic" produces an `access.json` readable by every user on the box, which
+      is the credential that grants `bash` on this machine. Following the plan's
+      "OpenOptionsExt" means writing a second, non-atomic writer — a torn
+      `access.json` on crash, which is the failure the helper exists to prevent.
+    fix: >
+      Pin one API and name it in §2:
+      `pub(crate) fn write_atomic_private(path: &Path, text: &str) -> std::io::Result<()>`
+      in `lib.rs`, identical to `write_atomic` but the temp file is opened with
+      `OpenOptions::new().write(true).create(true).truncate(true)`, and on unix
+      `.mode(0o600)` via `std::os::unix::fs::OpenOptionsExt`, before writing.
+      `Access::save` calls that. Test: `std::fs::metadata(path).permissions().mode() & 0o777 == 0o600`.
+
+  - id: R-05
+    severity: Blocker
+    where: "plan.md §2 line 34 and 38: `\"revoked\": [\"<sha256 of old secret>\"]`"
+    problem: >
+      The storage shape names a hash the workspace cannot compute. `sha2` appears in
+      Cargo.lock only as a transitive dependency of other crates; it is not a direct
+      dependency of `bionichat-core` (crates/bionichat-core/Cargo.toml), so
+      `use sha2::Sha256` fails to compile and the only repair is adding a dependency —
+      forbidden by contract constraints line 39 ("No new dependency"). The field is
+      also dead weight: §2 itself says it "is not consulted for auth", and no
+      requirement asks for it (`rg 'revoked' contract.yaml` → REQ-03 only). A builder
+      is left choosing between a broken build and a banned dependency.
+    fix: >
+      Drop the hash. Write the file as
+      `{ "version": 1, "secret": "<64 lowercase hex>", "created": "<rfc3339>", "rotated_at": "<rfc3339>" }`
+      and keep rotation history out of this change. If history is wanted later, store
+      `created` timestamps, not digests.
+
+  - id: R-06
+    severity: Blocker
+    where: "plan.md §3 rows 2 and 4 (lines 50-53) and §7 line 90; vs crates/bionichat-core/src/hub/publish.rs:42, crates/bionichat/src/state.rs:435/446, crates/bionichat/src/main.rs:94-119"
+    problem: >
+      The plan gives the secret two owners and contradicts itself in the same table.
+      Row 2 says "`App`/`State` hold the secret", row 4 says
+      "`session_view`/`state` | nothing", while §7 says "`state.rs` (secret in state)".
+      Meanwhile `Hub` has no getter — `token` is private and only `token_matches`
+      reads it (publish.rs:52-59) — so nothing can build a URL from the hub, and
+      `Polled` (state.rs:429-439) carries only `link`, with the repaint stamp built
+      from exactly those fields (main.rs:96-119). Result: after a Revoke the window
+      cannot show the new link "at once" (REQ-03) — it keeps drawing the dead secret
+      until an unrelated change repaints, and a builder must invent which copy is
+      authoritative.
+    fix: >
+      One owner: the `Hub`. Add `pub fn token(&self) -> Option<String>` (clone out of
+      the `token` mutex, poisoned-safe like `public_url()`); delete the State-owned
+      copy from row 2 and keep State read-only: add
+      `pub(crate) secret: Option<String>` to `State` and to `Polled`, populate it from
+      `hub.token()` in the poll, and append it to `stamp`
+      (`link.as_deref().unwrap_or_default(), secret.as_deref().unwrap_or_default()`)
+      so a rotation repaints. Set `state.rs` line 53 in §3 to "one `secret` field,
+      polled from `hub.token()`".
+
+  - id: R-07
+    severity: Major
+    where: "plan.md §3 line 51: `rotate_secret(new)` — lock, replace, save through the store handle; `secret_path()`"
+    problem: >
+      The rotate API is unspecified in the three places it matters: (a) signature —
+      `with_token` is `fn with_token(self: Arc<Self>, token: String) -> Arc<Self>`
+      (publish.rs:42), so a builder copying that shape for rotation needs an `Arc`
+      the settings page does not hold; (b) where the file path lives — `Hub` has
+      `store`, `projects_store`, `activity_store`, `request_log`, `deleted_store`
+      (mod.rs:118-139) but the plan invents `secret_path()` out of nowhere instead of
+      naming a field; (c) ordering on failure — contract REQ-03 says the swap is
+      atomic, the plan never says whether a failed `save` leaves the old secret live
+      (window keeps a working link) or swaps anyway (the new link dies on restart).
+      That is a safety decision, and it is the one a builder must guess.
+    fix: >
+      Write this into §3 verbatim and implement it:
+      `pub fn rotate_secret(&self) -> Result<String, String>` — mint 32 bytes with
+      `getrandom`, hex-encode lowercase, `Access::save(&store)?` FIRST, then assign
+      into the `token` mutex and return the new string. On `save` error return `Err`
+      and leave the live secret untouched. Add field
+      `access_store: Mutex<Option<PathBuf>>` plus
+      `pub fn attach_access_store(self: &Arc<Self>, path: PathBuf)` (mirroring
+      `attach_request_log`, request_log.rs:41-46); delete `secret_path()` from the
+      plan. `with_token` stays startup-only and is still consumed/rebuilt:
+      `let hub = hub.with_token(secret);` in `prepare`.
+
+  - id: R-08
+    severity: Major
+    where: "plan.md §3 row 1 / §7 vs crates/bionichat-core/src/main.rs:28"
+    problem: >
+      The headless binary prints the URL it serves, and after arming that line points
+      at a 404. `println!("mcp       http://127.0.0.1:{port}/mcp")` is the only way a
+      headless user learns where to connect; with the secret armed the printed URL
+      fails every call. `crates/bionichat-core/src/main.rs` is in no list in the plan.
+    fix: >
+      Add to §7 Changed and implement: print
+      `http://127.0.0.1:{port}/s/{secret}/mcp` using the same `hub.token()` added in
+      R-06, falling back to the bare path only if `token()` is `None`.
+
+  - id: R-09
+    severity: Major
+    where: "plan.md §4 line 61-63 ('the window shows the link as off until a URL comes back') vs tunnel.rs:182-219 and hub/publish.rs:105-118"
+    problem: >
+      "Take link down" has no post-condition the code can meet as written.
+      `TunnelManager::revoke()` returns `TunnelInfo::off()` but nothing calls
+      `hub.set_public_url(None)`, so `public_url()` keeps the dead host: the
+      Connection page still draws "Address", the Copy button still offers the dead URL
+      (connection.rs:39,61-69), and `attach_icon` (publish.rs:74-103) keeps handing
+      clients `https://<dead-host>/logo.png`. It is also unstated who brings the link
+      back — nothing restarts the tunnel without an app restart, so "until a URL comes
+      back" describes an event that never fires inside the running window.
+    fix: >
+      State both halves in §4: the handler is
+      `let info = TUNNEL.get()…revoke().await; hub.set_public_url(info.public_url.clone());`
+      (which clears it when `status == "off"`), and the plan picks one restart rule —
+      write "the link stays off; a 'Bring it back' action calls
+      `TunnelManager::start(8787, &secret).await` and publishes the new hostname" or
+      "revoke, then start in the same press". Contract REQ-05 only forbids the old
+      host, so pick the first and add the second button to the Link card.
+
+  - id: R-10
+    severity: Major
+    where: "plan.md §8 live commands, lines 107 and 112"
+    problem: >
+      The live acceptance cannot run as written. `token_url` and `old_secret` are
+      never defined anywhere in the plan or repo (no shell function, no variable) —
+      both commands fail with "command not found"/empty argument. `grep -c` exits 1
+      when the count is 0, so the "must be 0" check reads as a failed command to
+      anyone or any script running it. And `requests.jsonl` only exists when
+      `BIONICHAT_LOG_REQUESTS=1` (app.rs:145-147), which the live steps never set, so
+      step 4 grep fails on a missing file even when redaction works.
+    fix: >
+      Replace with runnable steps:
+      `SECRET=$(python3 -c 'import json,os;print(json.load(open(os.path.expanduser("~/.local/share/bionichat/access.json")))["secret"])')`
+      (or read it from the Copy button), then
+      `BASE=${BIONICHAT_PUBLIC_URL:-http://127.0.0.1:8787}`,
+      `curl -s -o /dev/null -w '%{http_code}\n' -X POST "$BASE/s/$SECRET/mcp" -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'` → 200,
+      `curl -s -o /dev/null -w '%{http_code}\n' -X POST "$BASE/mcp" -d '{}'` → 404,
+      and for step 4: `BIONICHAT_LOG_REQUESTS=1 bionichat &` first, then
+      `test "$(grep -c "$OLD" ~/.local/share/bionichat/requests.jsonl)" = 0 || echo LEAK`.
+
+  - id: R-11
+    severity: Major
+    where: "contract acceptance line 32 vs crates/bionichat-core/src/hub/mod.rs:344-362 and crates/bionichat-core/src/hub/tests/http.rs:36-45"
+    problem: >
+      "core test: armed hub rejects `/mcp` (404)" has no seam. The armed/unarmed choice
+      is the route table built inside `serve()`, which also binds 127.0.0.1:8787 and
+      never returns; every existing HTTP test calls the handler directly
+      (`crate::hub::http::post_mcp(...)`, tests/http.rs:44), which answers 200
+      regardless of arming. `tower` is only transitive (not in
+      crates/bionichat-core/Cargo.toml), so `ServiceExt::oneshot` is unavailable
+      without a new dependency. A builder must invent a testing seam, and the lazy
+      version — asserting `not_found()` returns 404 — is a test that cannot fail.
+    fix: >
+      Add to §3 and §7: extract the router from `serve()` as
+      `pub(crate) fn router(self: Arc<Self>) -> axum::Router` (the same body as
+      mod.rs:344-365, minus the listener; `serve()` becomes bind + `axum::serve(listener, self.router()).await`).
+      Then in `hub/tests/` bind an ephemeral listener the test owns
+      (`tokio::net::TcpListener::bind(("127.0.0.1", 0))`, keep `local_addr()`), spawn
+      `axum::serve(listener, hub.clone().router())`, and drive it with `reqwest`
+      (already a dependency, used by tunnel.rs:359): `/mcp` → 404, `/s/wrong/mcp` →
+      404, `/s/<right>/mcp` → 200.
+
+  - id: R-12
+    severity: Major
+    where: "plan.md §6 vs crates/bionichat-core/src/hub/http.rs:120-129"
+    problem: >
+      Redaction is scoped to `request_log.rs`, but the secret also reaches stderr.
+      On `initialize` the hub prints `referer=<value>` verbatim (http.rs:123-126); a
+      browser or connector that sent the capability URL as `Referer` puts the full
+      `/s/<secret>/mcp` into the journal and `tunnel.log`, which contract constraint
+      line 40 forbids ("never appears in a log"). The plan's §7 file list does not
+      include `hub/http.rs` for this purpose, so the leak survives the change.
+    fix: >
+      Put the rule in one place — `pub(super) fn redact_path(path: &str) -> String` in
+      `request_log.rs` (rewrites every `/s/<segment>/` to `/s/«redacted»/`) — call it
+      from `log_http` and from the `referer`/`origin` print in `http.rs:124`
+      (`line.push_str(&format!(" {name}={}", redact_path(value)));`). Add `hub/http.rs`
+      to §7. Test: a logged and a printed request to `/s/abcd…/mcp` contains neither
+      the segment nor the secret.
+
+  - id: R-13
+    severity: Minor
+    where: "plan.md §3 line 52: 'Revoke link' button with a confirm row; state.rs:462-463 (delete_confirm)"
+    problem: >
+      The confirm row needs UI state and the plan says the page's state does not change
+      (row 4). The existing precedent is `delete_confirm: Option<String>` on `State`
+      (state.rs:463) driving the session delete. Without a named field the builder
+      invents one, or ships an irreversible Revoke with no confirm at all.
+    fix: >
+      Add to §3 row 2: `State.link_confirm: Option<LinkAction>` with
+      `enum LinkAction { Rotate, Down }`, reset to `None` on the page leaving
+      Connection and after the press, exactly like `delete_confirm`.
+
+  - id: R-14
+    severity: Minor
+    where: "plan.md §3 line 52 and §3 line 55 (mask format `…/s/••••4f2a`)"
+    problem: >
+      The mask is shown by example only: it does not say it is the last 4 of the 64 hex
+      characters, nor whether Reveal is a `State` toggle (and therefore needs a field)
+      or a local rebuild. A builder picking "last 6" still passes the contract, but the
+      snapshot the reviewer compares will differ, and the Reveal state is another
+      unnamed `State` field.
+    fix: >
+      Write: "mask = `…/s/••••` + the last 4 hex chars of the secret; Reveal is
+      `State.link_revealed: bool`, default false, never persisted, reset on every
+      poll that changes the secret." Scene fixture: a fake 64-hex secret with
+      `link_revealed: false`, so the tree dump shows only `••••` + 4.
+
+  - id: R-15
+    severity: Minor
+    where: "plan.md §2 line 31 ('Storage — access.json (new, bionichat-core)')"
+    problem: >
+      The file has no directory. The repo's convention is `state_dir()` (app.rs:25-43),
+      joined per store in `prepare` (app.rs:138-147), but the plan never says
+      `access.json` joins it, unlike every sibling it names.
+    fix: >
+      Write "`state_dir().join(\"access.json\")`, attached from `app::prepare` next to
+      `attach_store(state.join(\"sessions.json\"))`".
+
+  - id: R-16
+    severity: Minor
+    where: "plan.md §3 line 52 vs crates/bionichat/src/settings/connection.rs:39,61-69"
+    problem: >
+      Copy currently takes the tunnel base from `s.link` and appends `/mcp`; the button
+      disappears when `s.link` is `None`. The plan adds a local URL row that always
+      exists but never says what Copy copies there, so with the tunnel down (or just
+      after Take link down) the user has a visible local URL and no way to copy it,
+      while REQ-04 asks Copy to give the full `/s/<token>/mcp` URL.
+    fix: >
+      State it: Copy copies `{base}/s/{secret}/mcp` where `base` is
+      `s.link.clone().unwrap_or_else(|| format!("http://127.0.0.1:{}", s.port))`, and
+      the button renders whenever `s.secret` is `Some`.
+
+  - id: R-17
+    severity: Minor
+    where: "plan.md §2 line 41 (missing file → mint and write) vs crates/bionichat-core/src/main.rs:26 and crates/bionichat/src/main.rs:41"
+    problem: >
+      Two processes call `app::prepare` (the window and the headless binary). On a
+      first run with no `access.json`, both can mint and both write, so the loser keeps
+      serving a secret the file no longer holds — every URL it printed dies at the next
+      launch. Rare, but the plan's rules ("the window must open", "restart keeps
+      working links valid") both break silently.
+    fix: >
+      One line in §2: "read; if absent, create with `create_new(true)` and mode 0600 so
+      a concurrent creator loses the race; on `AlreadyExists`, re-read and use that
+      file's secret."

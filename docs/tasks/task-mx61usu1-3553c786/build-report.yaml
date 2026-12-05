@@ -1,0 +1,233 @@
+task: task-mx61usu1-3553c786
+status: done
+summary: >-
+  Access-revoke v1 is delivered end to end in the worktree: a 256-bit path secret
+  is minted into access.json (0600) before the hub listens, the /s/ path carrying
+  that secret is the only MCP entry, bare /mcp answers 404 whenever a secret or a
+  public URL exists,
+  one press mints and saves a new secret before swapping and clears the image
+  ring, the secret is redacted out of the request log (path, every header value,
+  body), the printed initialize line, session titles and the arguments beside
+  them, wrong-secret attempts count monotonically with at most one hub/link row a
+  minute from the window's poll, and every state file is 0600 on unix. The
+  remaining access-revoke v1 review majors are closed: Z-01 (sink modes and the
+  title derived from the redacted map), Z-21c (the constraint now names the
+  opt-in print and the tool-result limit), Z-29/D7-05 (REQ-07 now says the
+  window's poll owns the row, no wall clock), Z-30/S9-03 (the acceptance scan
+  excludes access.json, access.tmp and activity.jsonl), R9-M2/L7 (the live block
+  records the request-log size before its own request and requires growth).
+  All seven acceptance checks ran green on this tree; the delivery commit is
+  4dc21a78105267757f27fa8b75bf3f2985f8b576.
+
+note_on_base: >-
+  The worktree started at 043bcf4, which predates the whole uncommitted dev tree
+  the access-revoke build report describes (app.rs, hub/, access.rs, the settings
+  split, prefs, the Rune scenes). The base was synced byte-for-byte from
+  /home/youssefvdel/Projects/Bionichat (read-only source) into this worktree
+  before verification, excluding .git, target, docs and dirty. One formatting
+  change was then applied to tools/fs/src/lib.rs so the touched-file rustfmt gate
+  passes; no behaviour changed. Everything else below is a measurement on the
+  worktree.
+
+files:
+  - crates/bionichat-core/src/access.rs
+  - crates/bionichat-core/src/access/tests.rs
+  - crates/bionichat-core/src/app.rs
+  - crates/bionichat-core/src/lib.rs
+  - crates/bionichat-core/src/main.rs
+  - crates/bionichat-core/src/hub/mod.rs
+  - crates/bionichat-core/src/hub/http.rs
+  - crates/bionichat-core/src/hub/publish.rs
+  - crates/bionichat-core/src/hub/request_log.rs
+  - crates/bionichat-core/src/hub/activity.rs
+  - crates/bionichat-core/src/hub/sessions.rs
+  - crates/bionichat-core/src/hub/projects.rs
+  - crates/bionichat-core/src/hub/tools.rs
+  - crates/bionichat-core/src/hub/tests/access.rs
+  - crates/bionichat-core/src/hub/tests/counter.rs
+  - crates/bionichat-core/src/hub/tests/redaction.rs
+  - crates/bionichat-core/src/hub/tests/store.rs
+  - crates/bionichat-core/src/hub/tests/mod.rs
+  - crates/bionichat-core/src/tunnel.rs
+  - crates/bionichat-core/src/prefs.rs
+  - crates/bionichat-core/src/registry.rs
+  - crates/bionichat-core/Cargo.toml
+  - crates/bionichat/src/main.rs
+  - crates/bionichat/src/state.rs
+  - crates/bionichat/src/state/scenes.rs
+  - crates/bionichat/src/state/tests.rs
+  - crates/bionichat/src/settings/link.rs
+  - crates/bionichat/src/settings/connection.rs
+  - crates/bionichat/src/settings/mod.rs
+  - crates/bionichat/tests/ergonomics.rs
+  - crates/bionichat/Cargo.toml
+  - Cargo.toml
+  - Cargo.lock
+  - scripts/check-file-size.sh
+  - clippy.toml
+  - tools/fs/src/lib.rs
+
+steps:
+  - id: S1-base-sync
+    result: pass
+    note: >-
+      Worktree at 043bcf4 lacked the access-revoke code entirely. Synced the
+      source dev tree into the worktree; `diff -rq` against the source shows only
+      the intended rustfmt change to tools/fs/src/lib.rs, so the verified tree is
+      the one the access-revoke build report was written against.
+  - id: S2-Z-01-modes-and-title
+    result: pass
+    note: >-
+      write_atomic_private creates 0600 and renames over the old inode;
+      open_append_private creates 0600 and chmods an existing inode;
+      app::tighten_state_files sweeps the nine state files and leftover *.tmp at
+      startup. Hub::note rebinds `arguments` to the redacted map and derives the
+      title from that map, so sessions.json never keeps the title in clear.
+  - id: S3-Z-21c-constraint
+    result: pass
+    note: >-
+      contract.yaml:46 now qualifies the constraint: logs this app writes, no
+      fixture/tree dump, the BIONICHAT_PRINT_URL=1 opt-in and REQ-06's tool-result
+      limit. The headless binary prints the bare path unless the env var is 1;
+      the e2e run measured 0 64-hex runs in stdout.
+  - id: S4-Z-29-D7-05-headless-counter
+    result: pass
+    note: >-
+      REQ-07 now states the window's poll writes the row and a headless run keeps
+      the count in memory. Hub::flush_wrong_secret is called only from the window
+      poll (crates/bionichat/src/main.rs:87); the row has no clock
+      ("N wrong secret attempts"), and counter.rs proves one row a minute and a
+      delta that survives a failed write.
+  - id: S5-Z-30-S9-03-acceptance-scan
+    result: pass
+    note: >-
+      contract.yaml:42 excludes access.json, access.tmp and activity.jsonl, each
+      for the reason plan §9 gives; plan §9's leak() passes the globs before the
+      paths and handles rg's 1/2 exits.
+  - id: S6-R9-M2-L7-stale-log
+    result: pass
+    note: >-
+      plan §9 records requests.jsonl's size before the block's first request and
+      requires it to grow afterwards, so a stale log from an earlier logging run
+      cannot prove the live half.
+  - id: S7-verify
+    result: pass
+    note: >-
+      All acceptance checks below; plus two mutation checks proving the two most
+      important gates can fail (see mutations).
+  - id: S8-commit-and-reports
+    result: pass
+    note: >-
+      Delivery committed on the detached worktree HEAD as 4dc21a7; build report
+      and release.yaml written; nothing merged or pushed.
+
+checks:
+  - id: ACC-1
+    cmd: cargo test -p bionichat-core
+    exit: 0
+    result: pass
+    output: 119 passed, 0 failed (lib); 0 + 0 (bin, doc-tests)
+  - id: ACC-2
+    cmd: cargo test -p bionichat
+    exit: 0
+    result: pass
+    output: 23 unit passed, 0 failed; ergonomics every_scene_meets_the_bar 1 passed over 25 scenes
+  - id: ACC-3
+    cmd: cargo clippy --workspace --all-targets -- -D warnings
+    exit: 0
+    result: pass
+    output: Finished dev profile; 0 warning/error lines
+  - id: ACC-4
+    cmd: cargo build -p bionichat
+    exit: 0
+    result: pass
+    output: Finished dev profile
+  - id: ACC-5
+    cmd: ./target/debug/bionichat --tree /tmp/link.json --scene settings-connection --size 1280x720
+    exit: 0
+    result: pass
+    output: >-
+      134 elements; masked text "…/s/••••••0000" present; 0 runs of 64 hex
+      characters in the whole dump; labels Reveal, Copy, New link present
+  - id: ACC-6
+    cmd: bash /tmp/opencode/e2e-mx.sh  # sandbox HOME=/tmp/opencode/e2e-mx, port 18790, BIONICHAT_LOG_REQUESTS=1
+    exit: 0
+    result: pass
+    output: >-
+      access.json mode 600, secret 64 lowercase hex; armed 200, bare 404,
+      wrong 404, empty /s//mcp 404, healthz 200; all state files 600;
+      0 64-hex runs in stdout; 0 secret occurrences in requests.jsonl;
+      stored paths /s/«redacted»/mcp, /mcp, /healthz
+  - id: ACC-7a
+    cmd: rustfmt --edition 2024 --config skip_children=true --check each touched .rs file
+    exit: 0
+    result: pass
+    output: no diff (60 touched/untracked paths, 59 existing after the deleted hub.rs)
+  - id: ACC-7b
+    cmd: bash scripts/check-file-size.sh
+    exit: 0
+    result: pass
+    output: every .rs under crates/ and tools/ is 600 lines or fewer
+  - id: AUX-1
+    cmd: cargo build -p bionichat-core --bins
+    exit: 0
+    result: pass
+    output: needed for the live check; target/debug/bionichat-core built
+
+mutations:
+  - id: MUT-1
+    proves: ACC-5's zero-64-hex gate can fail
+    cmd: cargo test -p bionichat --test ergonomics every_scene_meets_the_bar  # seed_connection forced reveal_link = true
+    observed_exit: 101
+    observed: >-
+      "settings-connection: text …/s/000…000 carries a 64-hex secret"
+      (2 problems); file restored byte-identical, sha256
+      af94d05443d25dd492fa5af04233e50ae7dd1d230fe3b0f314e6101d2dc7fca4
+  - id: MUT-2
+    proves: ACC-6's bare-route 404 can fail
+    cmd: cargo test -p bionichat-core the_armed_route_is_the_only_way_in  # post_mcp_bare's guard removed
+    observed_exit: 101
+    observed: >-
+      "assertion failed: the bare route is closed" (tests/access.rs:88);
+      file restored byte-identical, sha256
+      f9732bba4e0ee84671e95a1466346a1c995b728149c8e12a9499b13d52559336
+
+values:
+  commit: 4dc21a78105267757f27fa8b75bf3f2985f8b576
+  worktree: /home/youssefvdel/.evolve/worktrees/task-mx61usu1-3553c786
+  tree_dump: {file: /tmp/link.json, elements: 134, masked: "…/s/••••••0000", hex64_runs: 0}
+  e2e:
+    access_mode: "600"
+    secret_len: 64
+    secret_shape: lowercase-hex
+    armed: 200
+    bare: 404
+    wrong: 404
+    empty: 404
+    healthz: 200
+    state_files_600: [access.json, projects.json, registry.json, requests.jsonl, sessions.json]
+    secret_in_stdout: 0
+    secret_in_requests_jsonl: 0
+    stored_paths: ["/s/«redacted»/mcp", "/mcp", "/healthz"]
+  sizes:
+    state_rs: 593
+    hub_mod_rs: 461
+    app_rs: 360
+    link_rs: 126
+    limit: 600
+
+not_run:
+  - item: "Tunnel Stop / provider DELETE"
+    reason: "Out of v1 by contract (non-goal); probe.md measured --revoke colliding with the helper lock and the identity surviving. Not touched."
+  - item: "Windows file modes / ACL"
+    reason: "No Windows build on this box; mode 0600 does not exist there and the %LOCALAPPDATA% ACL is unverified."
+  - item: "A human press of New link in the live window"
+    reason: >-
+      The acceptance run is headless; rotation is proven by the core test over a
+      real listener (old path and image 404, new path 200) and the failure branch
+      by the failing-store test and the settings-connection-failed scene. The
+      live press was verified by the orchestrator in access-revoke/verify.md.
+  - item: "Redacting tool results"
+    reason: "REQ-06's stated limit; hub/tests/redaction.rs asserts that a result carrying the secret is stored verbatim so the limit cannot be mistaken for full redaction."
+  - item: "Live rotation on the operator's own hub"
+    reason: "Never touched ~/.local/share/bionichat or the running app; the e2e used a sandbox HOME and a spare port."

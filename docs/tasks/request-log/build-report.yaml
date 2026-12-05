@@ -1,0 +1,74 @@
+agent: builder
+status: done
+summary: >-
+  The hub can now record every HTTP request it receives — method, path, status,
+  all headers and the body — as one JSON object per line in an append-only
+  file. Capture is off unless BIONICHAT_LOG_REQUESTS=1; credential header
+  values are redacted, bodies are capped at 32 KiB, the file is created 0600 and
+  rotated at 16 MiB. A request body over 16 MiB is refused with 413 instead of
+  being silently dropped.
+files:
+  - path: crates/bionichat-core/src/hub/request_log.rs
+    change: >-
+      New module. `Hub::attach_request_log(self: &Arc<Self>, path: PathBuf)`
+      stores the path in the new `request_log` field. `Hub::log_http(method,
+      path, status, &HeaderMap, &[u8])` is a no-op with no path attached;
+      otherwise it appends one JSON line via a `Record` serde struct with keys
+      ts/method/path/status/headers/body/body_bytes/truncated. `ts` is
+      `Local::now().to_rfc3339_opts(SecondsFormat::Millis, false)`. Every header
+      name is kept; the values of authorization, cookie, set-cookie,
+      proxy-authorization and x-goog-api-key become `«redacted:<len>»`. A
+      repeated header joins its values with ", " instead of dropping the last.
+      Body is UTF-8 lossy capped at MAX_BODY = 32 KiB, `body_bytes` is the true
+      length, `truncated` is `len > 32 KiB`. `append()` renames to `<path>.1`
+      when the file exceeds MAX_FILE = 16 MiB, then opens with
+      `create(true).append(true)` plus `.mode(0o600)` behind `#[cfg(unix)]`.
+      Any write error is one `eprintln!("hub: request log: ...")` and nothing
+      else. Three `#[cfg(test)]` tests build their own dir under
+      `std::env::temp_dir()` (pid + nanos name) and remove it at the end.
+  - path: crates/bionichat-core/src/hub/mod.rs
+    change: >-
+      Added `mod request_log;`; added `request_log: Mutex<Option<PathBuf>>` to
+      `Hub` and `Mutex::new(None)` to both `new` and `with_timeout`; widened the
+      axum import with `body::Body`, `extract::{Request, State}`,
+      `middleware::Next`, `response::{IntoResponse, Response}`. In `serve()`,
+      new free `async fn capture(State(hub), request: Request, next: Next) ->
+      Response`: splits the request, clones the HeaderMap, buffers the body with
+      `axum::body::to_bytes(body, 16 MiB)`, rebuilds with
+      `Request::from_parts(parts, Body::from(bytes.clone()))`, runs `next`,
+      logs the real status, returns the response. A body that cannot be read
+      within 16 MiB logs status 413 and answers 413. Applied with
+      `.layer(axum::middleware::from_fn_with_state(self.clone(), capture))`
+      before `.with_state(self)`.
+  - path: crates/bionichat-core/src/app.rs
+    change: >-
+      In `prepare`, after `attach_activity_store`: when
+      `BIONICHAT_LOG_REQUESTS` is exactly "1", attach
+      `state.join("requests.jsonl")`. Nothing is created when the var is unset.
+commands:
+  - cmd: cargo check -p bionichat-core -p bionichat
+    exit: 0
+  - cmd: cargo test -p bionichat-core
+    exit: 0
+  - cmd: cargo test -p bionichat-core request_log
+    exit: 0
+  - cmd: cargo clippy --workspace --all-targets -- -D warnings
+    exit: 0
+  - cmd: cargo build -p bionichat
+    exit: 0
+  - cmd: "mutation 1: redaction replaced by the raw header value"
+    exit: 101
+  - cmd: "mutation 2: MAX_BODY 32 KiB -> 64 KiB"
+    exit: 101
+evidence:
+  - "New tests, all ok: hub::request_log::tests::keeps_normal_headers_and_redacts_credentials, hub::request_log::tests::caps_a_large_body_and_reports_its_true_size, hub::request_log::tests::writes_one_parseable_record_with_every_field."
+  - "cargo test -p bionichat-core: 62 passed; 0 failed; 0 ignored (was 59 before, +3)."
+  - "Redaction test: `host` stays `example.test`, `authorization` becomes `«redacted:12»`, and the raw file never contains `secret-token`."
+  - "Truncation test: 40960-byte body -> body_bytes 40960, truncated true, stored body string is exactly 32768 bytes."
+  - "Shape test parses the line with serde_json::from_str and asserts all 8 keys plus method/path/status/body_bytes/truncated."
+  - "Mutation 1 (raw credential value): redaction test FAILED, exit 101. Mutation 2 (cap 64 KiB): truncation test FAILED, exit 101. File restored from a /tmp copy and the 3 tests passed again."
+  - "Clippy clean on the first run; no suppression, no #[allow], no ts-ignore equivalent."
+  - "No new dependency (chrono/serde_json/axum were already in bionichat-core), no cargo fmt, no commit, no worktree."
+  - "Tests never touch $HOME: Hub::new is given a path under std::env::temp_dir() and the registry file is never read or written by these paths."
+  - "Not exercised live: the orchestrator runs the app with BIONICHAT_LOG_REQUESTS=1 and sends the three handshakes; the file to read is $HOME/.local/share/bionichat/requests.jsonl."
+reasons: []

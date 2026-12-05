@@ -25,8 +25,10 @@ JS build, no `node_modules`, no `dist/`.
 | `crates/bionichat-core/src/settings.rs` | the settings file, shared with the window |
 | `crates/bionichat/src/main.rs` | the whole Rune window |
 | `crates/bionichat/tests/ergonomics.rs` | the UI's measured promises |
-| `tools/core/` | one built-in MCP server: `read write edit bash skill` |
-| `tools/tunnel/` | the public-link helper |
+| `tools/core/` | the built-in MCP server as a standalone binary (tests spawn it) |
+| `crates/bionichat-core/src/update/` | signed self-update: check, download, verify, swap |
+| `scripts/release.sh`, `scripts/collect.sh` | build + sign + manifest, and moving another machine's artifact in |
+| `tools/tunnel/` | optional CLI to revoke the link; the app tunnels in-process |
 | `docs/UI-MATH.md` | contrast, target sizes, Fitts, frame budget — measured |
 | `docs/specs/app-layer.md` | the plan of record for the next step |
 
@@ -80,7 +82,7 @@ Verified facts that decide that design:
 - The hub emits three events: `approval-requested`, `tool-start`, `tool-activity`.
 - `Hub::new(registry_path, port, Some(sink))` returns `Arc<Hub>`; `serve()`
   consumes the `Arc`.
-- The real registry at `~/.local/share/com.bionichat.app/registry.json` still
+- The real registry at `~/.local/share/bionichat/registry.json` still
   holds the **old three built-ins** (`fs`, `bash`, `skill`). The 3→1 fold exists
   but lives inside the code that was deleted — re-implement it in core before
   the window loads that file, or it will show ghosts.

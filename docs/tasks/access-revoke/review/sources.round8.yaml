@@ -1,0 +1,345 @@
+# Source auditor — round 8 (confirm), 2026-12-01 20:51–20:58
+# Read-only. Every line below was opened on this machine this session.
+# Scope: judge round-7 findings, then audit only what changed since:
+#   plan §9 acceptance, §6 sink table, §6a flush, §7 rows,
+#   security-plan P0/OPEN-1, probe.md's certificate claim.
+
+md5:
+  docs/tasks/access-revoke/plan.md: b686e14ab834fbcb183cb60abfcee929
+  docs/tasks/access-revoke/contract.yaml: f395450030e48e568e03d76d5530e224
+  docs/tasks/security-posture/plan.md: 6c7d60aac4c6f035f0580d73b6f5d3f7
+  docs/tasks/access-revoke/probe.md: 131a40520d4550514c3e77383ba58690
+  status: match — all four identical to the values in this round's brief; none stale
+  command: md5sum docs/tasks/access-revoke/plan.md docs/tasks/access-revoke/contract.yaml docs/tasks/security-posture/plan.md docs/tasks/access-revoke/probe.md  (exit 0)
+
+verdict: fail
+# One Blocker, and it is new: plan §9's leak scan greps the directory that
+# stores the secret, so the acceptance gate can never pass. Everything round 7
+# raised about probe.md and the security plan's rust citations is fixed. One
+# Major survives in the security plan's P1.1 checklist.
+
+gate:
+  command: cargo test --workspace; cargo clippy --workspace --all-targets -- -D warnings
+  TEST_EXIT: 0
+  CLIPPY_EXIT: 0
+  targets: 15
+  passed: 150
+  failed: 0
+  clippy_error_or_warning_lines: 0
+  log: /tmp/opencode/r8-gate.log
+
+closed:
+  - id: S7-14   # probe.md now cites main.rs:29, not :32
+  - id: S7-15   # probe.md's certificate claim is now correct and code-backed
+  - id: S7-25   # security plan now cites tools.rs:411
+  - id: S7-26   # security plan now cites :242 vs :245
+  - id: S7-33   # §6a names the driver, and the driver exists
+
+open:
+  - id: S8-01   # BLOCKER  §9 leak scan reads access.json, which holds the secret
+  - id: S8-02   # MAJOR    security plan :94 still says "a certificate.pem may remain"
+  - id: S8-03   # minor    §7 cites Polled.public_url; the field is `link`
+  - id: S8-04   # minor    OPEN-1 names `glob` and `grep`; neither tool exists
+  - id: S8-05   # minor    §9 PUB scrape aborts before its message; hostname regex is narrow
+  - id: S8-06   # minor    three line ranges still drift (activity.rs, mod.rs)
+  - id: S8-07   # minor    §6/§6a state no blast radius: 9 note() call sites, SECRET_HEADERS is [&str; 5]
+
+findings:
+
+  # ---------- round-7 findings, judged ----------
+
+  - id: S7-14
+    claim: "probe.md:24 — the default `--port` is 8787, cited at tools/tunnel/src/main.rs:29."
+    checked_with: "awk NR>=20&&NR<=40 tools/tunnel/src/main.rs"
+    result: >
+      29:     let mut port = 8787_u16;
+      32:     let mut args = std::env::args().skip(1);
+      The citation now names :29, which is the declaration of the value. Off-by-3
+      from round 7 is gone. :32 is untouched and still the argument iterator, so
+      the fix was a citation edit, not a code change.
+    severity: none
+    status: closed
+
+  - id: S7-15
+    claim: "probe.md:49-52 — 'storage.rs:167 deletes the whole profile directory, so a successful revoke leaves nothing. The certificate.pem this probe saw was left by the failed run (exit 3 before remove).'"
+    checked_with: >
+      rg -n -A10 'fn remove' vendor/opentunnel/src/storage.rs;
+      awk NR>=185&&NR<=194 vendor/opentunnel/src/client.rs;
+      awk NR>=70&&NR<=125 tools/tunnel/src/main.rs
+    result: >
+      storage.rs:165-173
+      165:     pub fn remove(&self, profile: &str) -> Result<()> {
+      166:         let dir = self.profile_dir(profile)?;
+      167:         match fs::remove_dir_all(&dir) {
+      client.rs:186-194
+      186:     pub async fn remove(&self, profile: &str) -> Result<()> {
+      188:             match self.api.remove(&identity.token, &identity.id).await {
+      189:                 Ok(()) | Err(Error::Api { status: 404, .. }) => {}
+      193:         self.storage.remove(profile)
+      Order in the helper, tools/tunnel/src/main.rs:
+      76:     let lock = std::net::TcpListener::bind(("127.0.0.1", args.port + 2));
+      86:             std::process::exit(3);
+      109:     runtime.block_on(async move {          <- client.remove is only reachable here
+      111:             client
+      112:                 .remove(&args.profile)
+      The bind at :76 runs before the runtime at :109, so exit 3 aborts before
+      `remove` is ever called: nothing is deleted, which is exactly why the probe
+      found certificate.pem. The corrected sentence is true in all three parts —
+      the code, the failure mode, and the artefact. The old "may remain" allowance
+      is deleted from probe.md §3 item 3.
+    severity: none
+    status: closed
+    note: "The same false allowance survives in security-posture/plan.md:94 -> S8-02."
+
+  - id: S7-25
+    claim: "security plan:84 — 'the promises sent at initialize (hub/mod.rs:315) are frozen while authorization is re-read per call (hub/tools.rs:411)'."
+    checked_with: "awk NR>=405&&NR<=420 crates/bionichat-core/src/hub/tools.rs"
+    result: >
+      411:         match policy::decision(&registry.policies, server, tool, read_only) {
+      412:             Decision::Deny => Err(refused("denied", (-32001, "denied by policy".to_string()))),
+      Line :411 is the per-call read, and the citation now says :411. The listing
+      path reads at :244 (`policy::decision` inside tools_union) as before.
+    severity: none
+    status: closed
+
+  - id: S7-26
+    claim: "security plan:113 — 'hiding a Deny tool at the top of tools_union also removes its route (hub/tools.rs:242 vs :245)'."
+    checked_with: "awk NR>=232&&NR<=250 crates/bionichat-core/src/hub/tools.rs"
+    result: >
+      242:             routes.insert(name.clone(), (spec.name.clone(), tool.name.clone()));
+      245:             out.push(json!({
+      Route insert and advertisement, both cited exactly. The duplicate-name
+      eprintln! at :237-240 that round 7 mistook for the route is no longer cited.
+    severity: none
+    status: closed
+
+  - id: S7-33
+    claim: "plan.md:130-131 — the minute check lives in `pub fn flush_wrong_secret(&self)`, 'called from the app's existing poll tick and from nothing else'."
+    checked_with: >
+      awk NR>=38&&NR<=140 crates/bionichat/src/main.rs;
+      rg -n 'tokio::spawn|interval\(|sleep\(' crates/bionichat-core/src crates/bionichat/src
+    result: >
+      The driver is named and it exists. crates/bionichat/src/main.rs:86-134:
+      86:         let mut seen = String::new();
+      87:         loop {
+      88:             tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+      89:             let entries = hub.activity();
+      `hub` is an Arc<Hub> in scope (:48 `let hub = prepared.hub.clone();`), used
+      directly at :89-95, so `hub.flush_wrong_secret();` lands in that loop with
+      no plumbing. A 400 ms tick gives the minute check inside the function a
+      fine-enough granularity. Round 7's objection — no driver named — is answered
+      without inventing a new timer. The only periodic loops in the tree are still
+      tunnel.rs:109/:379 (2 s) and this one.
+    severity: none
+    status: closed
+    note: "Open time: the plan still does not say the row can be late by up to one tick. No defect."
+
+  # ---------- new findings ----------
+
+  - id: S8-01
+    claim: "plan.md:216 — `leak \"$SECRET\" \"$STORE\"` proves the live secret reached no file on disk."
+    checked_with: >
+      Proof on this box: built a store shaped exactly like §2 and §4 —
+      /tmp/opencode/r8leak/{access.json,requests.jsonl}, secret = 64 hex —
+      then ran the script's own predicate `rg -lF -- \"$S\" <store>`.
+    result: >
+      rg -lF -- "$S" /tmp/opencode/r8leak
+      /tmp/opencode/r8leak/access.json        <- the credential file, matched
+      /tmp/opencode/r8leak/requests.jsonl
+      RG_EXIT=0
+      leak() at plan.md:212-215 treats any non-empty /tmp/leak.txt as a FAIL and
+      exits 1. $STORE is ~/.local/share/bionichat (:178); access.json is written
+      there by §4's `attach_access_store(state.join("access.json"))`, and app.rs:73
+      makes state_dir exactly that path. Line 179 of the same script reads the
+      secret OUT of that very file — so the scan root provably contains the file
+      holding the string it searches for. The block therefore fails 100% of the
+      time, at :216, after every real check has already passed, and the FAIL text
+      names access.json — which reads as "the credential leaked" when it is the
+      credential store doing its job.
+      The exclusion works, verified with the same store:
+        rg -lF -g '!access.json' -- "$S" /tmp/opencode/r8leak
+        /tmp/opencode/r8leak/requests.jsonl
+      (access.json absent; requests.jsonl still matched because that fixture is
+      unredacted, which is what the scan is meant to catch.)
+    severity: blocker
+    scope: "v1 — §9 is the acceptance gate the contract cites. A gate that cannot pass is not a gate."
+    fix: >
+      plan.md:216 — `leak "$SECRET" "$STORE" -g '!access.json' -g '!access.tmp'`
+      (flags before paths; write_atomic's temp is `access.tmp`, from
+      path.with_extension("tmp")). Keep the scan over the rest of $STORE: that is
+      where requests.jsonl, activity.jsonl and sessions.json are.
+
+  - id: S8-02
+    claim: "security-plan:94 — P1.1 verifies `token` + `private-key.pem` are gone '(a certificate.pem may remain)'."
+    checked_with: "awk NR>=87&&NR<=99 docs/tasks/security-posture/plan.md; storage.rs:165-173; probe.md:49-52"
+    result: >
+      security-posture/plan.md:92-94
+      92:    reuse the host on restart. Before a button: pass `--port` matching the helper, treat any
+      93:    status but `off` as failure, verify `token` + `private-key.pem` are gone (a
+      94:    `certificate.pem` may remain), and re-measure whether the old host stops answering.
+      storage.rs:167 is `match fs::remove_dir_all(&dir)`, and client.rs:193 always
+      reaches it on the success path (a 404 from the API is swallowed at :189). A
+      successful revoke deletes certificate.pem with the directory, so it cannot
+      remain. The same bullet opens with "after `probe.md` showed ..." and probe.md
+      §3 item 3 now says the opposite — "a successful revoke leaves nothing".
+      Two shipped docs, one citing the other, disagreeing on what a passing check
+      looks like. The check as written would accept a leftover certificate as
+      proof of success.
+    severity: major
+    scope: "P1.1 only — v1 does not build the button. Does not weaken v1."
+    fix: >
+      Drop the parenthetical. Assert the whole profile directory is gone
+      (`~/.local/share/opentunnel/<profile>/` absent), which is what
+      `remove_dir_all` produces, and keep certificate.pem out of it entirely.
+
+  - id: S8-03
+    claim: "plan.md:148,150 — the Link and Dead-secret rows read `Polled.secret`, `Polled.public_url`, `Polled.wrong_secret`."
+    checked_with: "rg -A30 'struct Polled' crates/bionichat/src/state.rs; awk NR>=429&&NR<=439 crates/bionichat/src/state.rs"
+    result: >
+      state.rs:429-439
+      429: pub(crate) struct Polled {
+      435:     pub(crate) link: Option<String>,
+      438:     pub(crate) servers: Vec<ServerInfo>,
+      There is no `Polled.public_url` and no `State.public_url`. The public URL is
+      `link` (State.link:441, doc "The public MCP endpoint, when the tunnel is
+      up"). §4 line 72 correctly adds only `secret` and `wrong_secret`, so the
+      plan is internally inconsistent about which field carries the URL. `public_url`
+      is the HUB accessor name (publish.rs), not the window field — the two got
+      crossed.
+    severity: minor
+    fix: "plan.md:148 — say `Polled.link` (+ the new `Polled.secret`), or name the field once in §4."
+
+  - id: S8-04
+    claim: "security-plan:69 — 'with the three denied, the remaining allowed defaults are `read`, `glob`, `grep` with no path bound'."
+    checked_with: >
+      awk NR>=32&&NR<=55 tools/core/src/main.rs;
+      rg -n '\"glob\"|\"grep\"' tools/ crates/;
+      rg -A25 'fn revert|fn resolve' tools/fs/src/lib.rs
+    result: >
+      tools/core/src/main.rs:37-40
+      37:         let mut tools = fs::Fs::tools();
+      38:         tools.extend(bash::tools());
+      39:         tools.extend(skill::Skill::tools());
+      fs advertises read, write, edit (tools/fs/src/lib.rs:207,220,231). So the
+      core server offers exactly bash, read, write, edit, skill. `rg '"glob"|"grep"'`
+      over crates/ and tools/ returns nothing: neither tool exists anywhere in this
+      tree. Remaining allowed after denying the three are `read` and `skill`.
+      The load-bearing half of the sentence is still TRUE — resolve() at
+      tools/fs/src/lib.rs:41-59:
+      47:         if raw.is_absolute() {
+      48:             return Ok(raw.to_path_buf());
+      an absolute path passes through with no root check, so `read` really does
+      reach ~/.ssh/id_* and ~/.env. The conclusion stands; two of the three tool
+      names do not exist.
+    severity: minor
+    fix: "security-plan:69 — say `read` (and `skill`), drop glob/grep."
+
+  - id: S8-05
+    claim: "plan.md:189-190 — the public URL is scraped from tunnel.log, then reported as 'no public URL' when empty."
+    checked_with: "awk NR>=169&&NR<=221 docs/tasks/access-revoke/plan.md; rg -n 'tunnel_log' crates/bionichat-core/src/app.rs; rg -n 'public URL' crates/bionichat-core/src/tunnel.rs"
+    result: >
+      The scrape target is right: app.rs:84-86 `tunnel_log()` = state_dir/tunnel.log,
+      same $STORE; tunnel.rs:269 writes `public URL {url}`, which the regex
+      `https://[a-z0-9]+\.opentunnel\.xyz` matches.
+      Two defects around it:
+      (a) :171 sets `set -euo pipefail`; if the log has no match or does not exist,
+          rg exits 1 or 2, the pipeline fails, the assignment `PUB=$(...)` fails,
+          and set -e exits the script — so the `[ -n "$PUB" ]` at :190 that prints
+          "FAIL: no public URL in tunnel.log" is never reached. The gate still
+          fails, but it fails silently.
+      (b) the character class `[a-z0-9]+` would truncate a hyphenated hostname.
+          Route labels are not proven alnum-only by anything I opened; the observed
+          hostname (probe.md:12, `nd5vkrzt3tdc`) is alnum, which is one sample.
+    severity: minor
+    fix: >
+      :189 — append `|| true` inside the substitution and let :190 report, or use
+      `rg ... || PUB=`. Widen the class to `[a-z0-9-]+`.
+
+  - id: S8-06
+    claim: "plan §6/§6a/§6b ranges — activity.rs:33-47, activity.rs:73-97, mod.rs:267-270."
+    checked_with: "awk NR>=28&&NR<=120 crates/bionichat-core/src/hub/activity.rs; awk NR>=262&&NR<=275 crates/bionichat-core/src/hub/mod.rs"
+    result: >
+      activity.rs: `pub struct ActivityEntry` opens at :31, its last field `chat`
+      at :42, and the struct closes at :43. Plan §6a cites :33-47 — it starts on
+      `seq` and runs into `impl Hub {` (:45). The fields the plan names are all
+      present and correctly typed (:34 time, :35 server, :36 tool, :38 status,
+      :39 result, :40 duration_ms), so only the range is wrong.
+      save_activity: doc :72-73, `fn` at :74, body ends :95. Plan §6 cites :73-97
+      — two lines over at the end. The mechanism quoted (:88 `for entry in
+      feed.iter().rev()`, rewrite from memory) is true.
+      mod.rs: :266-271 is the briefing paragraph; plan :118 cites :267-270, which
+      clips `bash` at :270 and `skill` at :271... correct at the start, short by one.
+      No symbol is misnamed; no range points at a different construct.
+    severity: minor
+    fix: "activity.rs:33-43 and :72-95; mod.rs:267-271."
+
+  - id: S8-07
+    claim: "plan §6a — `append_activity`/`note` change to `-> Result<(), String>`; §6 — SECRET_HEADERS gains referer and origin."
+    checked_with: "rg -n '\\.note\\(|append_activity\\(' crates/; rg -c '\\.note\\(' crates/bionichat-core/src/hub/*.rs; awk NR>=19&&NR<=25 crates/bionichat-core/src/hub/request_log.rs"
+    result: >
+      Both are buildable; neither is stated at its real size.
+      note() call sites that ignore the current `()` return:
+        crates/bionichat-core/src/hub/tools.rs:401,468,482,496,534  (5)
+        crates/bionichat-core/src/hub/tests/store.rs:50,51,76,154    (4)
+      plus activity.rs:115 calls append_activity, and activity.rs:113 uses
+      `Self::call_title(...)` (associated, no &self) — so redacting the derived
+      title inside note cannot call `hub.token()` without either taking &self or
+      passing an owned redacted title. That constraint was raised in round 7
+      (S7-12) and is still unstated; it is one line either way.
+      request_log.rs:19 `const SECRET_HEADERS: [&str; 5] = [` — adding two entries
+      means the array length must change to 7.
+      `log_http` is the real fn name (request_log.rs:49), so §6's prose is right.
+      Every sink the table names lands: :85 `path,`, header loop :65-80, body :88,
+      http.rs:125 `line.push_str(&format!(" {name}={value}"));`.
+    severity: minor
+    fix: "Name the 9 call sites and the `[&str; 7]` in §8's file table, or let the builder carry them."
+
+# ---------- re-read of every citation in the changed sections ----------
+recheck:
+  plan_s6:
+    - "request_log.rs:85 -> `path,` inside the Record literal (borrowed &'a str, field declared :31): true"
+    - "request_log.rs:65-80 -> header loop; :67 SECRET_HEADERS -> `«redacted:{len}»`, else lossy copy: true"
+    - "request_log.rs:88 -> `body: String::from_utf8_lossy(&body[..kept])...`: true"
+    - "request_log.rs:19-25 -> SECRET_HEADERS, 5 entries, unix-independent: true"
+    - "hub/http.rs:125 -> `line.push_str(&format!(\" {name}={value}\"));` for referer/origin/x-request-id: true"
+    - "hub/activity.rs:100-113 -> note opens :100, entry built :101-111, count_call :113: true (range drift only, S8-06)"
+    - "hub/activity.rs:73-97 -> save_activity rewrites from memory (:88 reverse iter): mechanism true, range off (S8-06)"
+  plan_s6a:
+    - "activity.rs:33-47 -> shape exists; range off (S8-06)"
+    - "driver named -> plan.md:130-131, and crates/bionichat/src/main.rs:87-88 is the tick: true"
+  plan_s7:
+    - "mask string `…/s/••••••4f2a`: presentation only"
+    - "Copy builds `https://<public_url>/s/<secret>/mcp`: matches mod.rs:350 `/s/{token}/mcp`: true"
+    - "Polled.secret / Polled.wrong_secret: new fields per §4 -> fine"
+    - "Polled.public_url: does not exist, field is `link` (state.rs:435) -> S8-03"
+  plan_s9:
+    - "cargo test -p bionichat-core / -p bionichat / clippy -D warnings / cargo build -p bionichat: all packages exist; whole-workspace gate exit 0 today"
+    - "$STORE = ~/.local/share/bionichat: app.rs:73 -> true; access.json under it: plan:67 + §4, app.rs:146 is the attach template"
+    - "requests.jsonl opt-in switch: app.rs:145 `BIONICHAT_LOG_REQUESTS == \"1\"` -> true"
+    - "tunnel.log public URL: app.rs:84-86 + tunnel.rs:269 -> true; scrape regex narrow (S8-05)"
+    - "$PUB/s/$SECRET/mcp reaches the hub: the tunnel registers root route \"@\" (tools/tunnel/src/main.rs:129) and run_channel copies bytes with no HTTP parsing (vendor/opentunnel/src/tunnel.rs:783-828), so the path is forwarded verbatim -> TRUE. This is the one acceptance step round 7 never checked, and it holds."
+    - "POST /s/<secret>/mcp -> 200, bare /mcp -> 404: mod.rs:350 + the §4 post_mcp_bare guard -> consistent"
+    - "/healthz -> 200: route to be added, §4:69"
+    - "old URL 404 after rotate: token_matches against the new secret -> consistent"
+    - "stat -c '%a' = 600: GNU coreutils, present; §2's create_new+mode(0o600)+rename measured at 600 under umask 002 (round 7 probe)"
+    - "leak \"$SECRET\" \"$STORE\": FAILS ALWAYS -> S8-01"
+    - "leak \"$NEW\" \"$STORE/requests.jsonl\": valid; :204 already made a request carrying $NEW, so this is a real redaction test"
+  security_plan:
+    - "P0 1-3 -> map onto access plan §2(0600), §3(rotate), §6(redact), §3 clear_images: consistent, no citation to check"
+    - "Not-P0 / P1.1 framing -> probe.md exit 3 + identity survival: matches tunnel.rs:182-219 (`output.status.success()` gate at :211)"
+    - "OPEN-1 keys `core__bash`/`core__write`/`core__edit` -> policy.rs:13 `format!(\"{server}__{tool}\")`; app.rs:105 the same double underscore: true"
+    - "`default_policies` uses `or_insert(Allow)` -> app.rs:101-107, exactly: true"
+    - "registry.json on this box: {\"core__bash\":\"allow\",\"core__edit\":\"allow\",\"core__write\":\"allow\"}, servers [core] -> true"
+    - "`Decision` = Allow|Ask|Deny, no Block -> registry.rs:50-54: true; Servers page labels Deny \"Block\" -> servers.rs:23-25: true"
+    - "mod.rs:267 'The user granted full permission' -> true (:267)"
+    - "mod.rs:315 instructions -> `\"instructions\": Self::briefing(&self.registry()),`: true"
+    - "tools.rs:411, :242 vs :245, mod.rs:272, :304-320 (listChanged false at :308): all true"
+    - "approval.rs:89-108 -> ask() at :89, insert :100-108: true; ASK_TIMEOUT 60 s -> mod.rs:63: true"
+    - "`read`, `glob`, `grep` -> glob/grep do not exist -> S8-04; `read` unbounded -> true (fs resolve :47-48)"
+    - "`certificate.pem` may remain -> false -> S8-02"
+  probe_md:
+    - "main.rs:29 default 8787 -> true; main.rs:76 lock port+2 -> true"
+    - "tunnel.rs:182-192 revoke, no --port -> true (:191-196 `.arg(\"--revoke\")`, `--profile`, no port)"
+    - "storage.rs:167 remove_dir_all -> true"
+    - "exit 3 before remove -> true (:86 before :109/:112)"
+    - "§3.5 cleanup: ~/.local/share/opentunnel/ now holds only `default` -> true"

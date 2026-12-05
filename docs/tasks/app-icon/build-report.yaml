@@ -1,0 +1,61 @@
+agent: builder
+status: done
+summary: >-
+  `crates/bionichat/src/main.rs` now calls `rune::set_app_icon` with
+  `assets/logo/bionichat-256.png` as the first statement of `fn main()`, before
+  `rune::prewarm_gpu()` and therefore before `App::new`/`App::run`, which is the
+  ordering the API requires. Windows gets the icon in each window's small
+  (32 px) and taskbar (256 px) slots; Linux gets `_NET_WM_ICON` on X11 and
+  `xdg-toplevel-icon-v1` on Wayland. The `Result` is dropped on purpose: a
+  window without an icon is still a window, so an icon failure must not stop
+  one. No other line changed.
+files:
+  - path: crates/bionichat/src/main.rs
+    change: >-
+      Three comment lines plus one call added at the top of `fn main()` (lines
+      130-133). The call is
+      `let _ = rune::set_app_icon(include_bytes!("../../../assets/logo/bionichat-256.png").to_vec());`
+  - path: docs/tasks/app-icon/build-report.yaml
+    change: this report.
+hunk: |
+  fn main() {
+      // The app's own icon: the taskbar's on Windows, the title bar's and switcher's on Linux.
+      // A window without an icon is still a window, so a failure here is dropped rather than
+      // allowed to stop one.
+      let _ = rune::set_app_icon(include_bytes!("../../../assets/logo/bionichat-256.png").to_vec());
+      rune::prewarm_gpu();
+api_check:
+  - claim: "`rune::set_app_icon` is exported from the pinned rev (4918969)."
+    evidence: "~/.cargo/git/checkouts/rune-c9b805e9ed8a3730/4918969/crates/rune/src/lib.rs:265 -> `pub use platform::app_icon::set_app_icon;`"
+  - claim: "signature is `pub fn set_app_icon(bytes: impl Into<Vec<u8>>) -> Result<(), String>`; PNG or JPEG, square 256 px or more; must be called before `run` on both Windows and Linux."
+    evidence: "same checkout, crates/rune/src/platform/app_icon.rs:60-75 (doc comment on `set_app_icon`)."
+  - claim: "the embedded file is a 256x256 PNG."
+    evidence: "`file assets/logo/bionichat-256.png` -> PNG image data, 256 x 256, 8-bit/color RGBA, non-interlaced"
+commands:
+  - cmd: cargo test -p bionichat
+    exit: 0
+  - cmd: cargo test -p bionichat-core
+    exit: 0
+  - cmd: cargo clippy --workspace --all-targets -- -D warnings
+    exit: 0
+  - cmd: cargo build -p bionichat
+    exit: 0
+  - cmd: RUSTFLAGS="-C target-feature=+crt-static" cargo xwin build --release --target x86_64-pc-windows-msvc -p bionichat -p bionichat-tunnel -p core
+    exit: 0
+  - cmd: rustfmt --edition 2024 --check crates/bionichat/src/main.rs
+    exit: 0
+  - cmd: ./scripts/check-file-size.sh
+    exit: 0
+evidence:
+  - "cargo test -p bionichat: `test result: ok. 1 passed; 0 failed` (every_scene_meets_the_bar)."
+  - "cargo test -p bionichat-core: exit 0, all suites pass."
+  - "clippy: `Finished dev profile` with zero warnings under `-D warnings`."
+  - "xwin release build: `Finished release profile [optimized]` in 19.64 s; `grep -ci warning` on the log returns 0."
+  - "rustfmt --check and check-file-size.sh: exit 0, no diff."
+not_verified:
+  - "The icon itself was not seen on screen: no window was restarted. `_NET_WM_ICON` and the Windows taskbar rendering are the orchestrator's live check."
+  - "Cross build proves the call compiles for x86_64-pc-windows-msvc; it does not prove the running window paints the icon."
+skips:
+  - "No test added: the behavior is an OS property (a window's icon), not a value the crate can assert on. A test that re-read a dropped `Result` would pass whether or not the icon appeared."
+  - "No `cargo fmt` run; the file was wrapped by hand and `rustfmt --check` is clean."
+reasons: []

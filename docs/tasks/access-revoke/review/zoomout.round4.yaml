@@ -1,0 +1,148 @@
+reviewer: zoomout
+round: 4
+target: plan
+verdict: stale
+status: >
+  Stopped before writing content findings. Two of the three frozen inputs were
+  rewritten by another writer during this review, so any finding I file would
+  cite line numbers of a superseded document and any verdict would race the
+  round-3 fixes landing in place.
+
+md5:
+  expected:
+    docs/tasks/access-revoke/plan.md: 64759d91b82be45828af365c285def96
+    docs/tasks/access-revoke/contract.yaml: cac273022b53a16755ed6447ee4e1c12
+    docs/tasks/security-posture/plan.md: 35ab4037d38c3029a1c7890ec5cd2d99
+  observed_at_start_2026-12-01T18:09:48Z:
+    docs/tasks/access-revoke/plan.md: 64759d91b82be45828af365c285def96
+    docs/tasks/access-revoke/contract.yaml: cac273022b53a16755ed6447ee4e1c12
+    docs/tasks/security-posture/plan.md: 35ab4037d38c3029a1c7890ec5cd2d99
+  observed_at_2026-12-01T18:20:24Z:
+    docs/tasks/access-revoke/plan.md: 90e19d4cfafe11abb815d2eaa212ce24
+    docs/tasks/access-revoke/contract.yaml: 7dc2704db9fe5886d56c34e1f2c6d509
+    docs/tasks/security-posture/plan.md: 35ab4037d38c3029a1c7890ec5cd2d99
+  unchanged: docs/tasks/security-posture/plan.md
+
+verified_on_box:
+  - "md5sum at 18:09:48Z: all three match the frozen values; full read of plan.md
+    (302 lines) and contract.yaml (57 lines) and security-posture plan.md
+    (153 lines) completed against that text."
+  - "md5sum at 18:20:24Z: plan.md 64759d91 -> 90e19d4c, contract.yaml cac27302 ->
+    7dc2704d, security-posture unchanged. Sizes 18723 -> 19315 and 5443 -> 5786 bytes."
+  - "mtime: plan.md 2026-12-01 20:13:13 +0200, contract.yaml 20:10:42 +0200,
+    both after this review's first read (18:09:5xZ) and after the dispatch's
+    frozen values were taken."
+  - "content moved, not touched: the frozen plan had §11a bullet '`tools/list`
+    omits blocked tools' and a 4-row §7 UI table; the on-disk plan now has a
+    'Dead-secret attempts' row and a rewritten §11a (plan.md:272-285). The frozen
+    contract had acceptance line 35 'a request to `/s/<secret>/mcp` ... or in an
+    activity row'; the on-disk contract line 37 is now the wrong-secret counter
+    test and no REQ-09 exists."
+  - "code facts I did re-verify on this box before stopping (still valid, cited
+    for the next round): hub/mod.rs:344-362 armed snapshot, :308
+    listChanged:false, :315 briefing, :321-323 tools/list from tools_union;
+    publish.rs:42-70 token_matches true when unarmed, :105-118 set_public_url /
+    public_url; http.rs:43-57 guarded 404, :55 not_found, :142-146 tombstone 404,
+    :120-129 referer line; hub/sessions.rs:170-183 call_title with
+    `take(60)`, :184-196 count_call; activity.rs:100-125 note(); hub/tools.rs
+    187-242 tools_union reads the registry per call and inserts routes before
+    returning, 353-370 resolve_live warms routes via tools_union, 391-412 gate
+    Deny -> -32001; policy.rs:20-27 read_only discarded; tools/fs/src/lib.rs:204+
+    advertises read/write/edit only (no glob, no grep), :38-51 absolute paths
+    pass through; tools/core/src/main.rs:38-56 tool set is read/write/edit/bash/
+    skill; tunnel.rs:182-219 revoke returns TunnelInfo::failed with public_url
+    None on any non-zero helper exit, :230-241 start(&self, u16); vendor/
+    opentunnel/src/client.rs:185-195 remove() returns Err before storage.remove;
+    vendor/opentunnel/src/storage.rs:165-173 remove_dir_all; bionichat/src/
+    main.rs:66 skips tunnel startup when BIONICHAT_PUBLIC_URL is set;
+    settings/connection.rs:57-73 still copies `{base}/mcp`."
+
+# ---------------------------------------------------------------- closed
+closed: []
+
+# ---------------------------------------------------------------- open
+open: []
+
+# ---------------------------------------------------------------- findings
+findings:
+  - id: S-01
+    severity: Blocker
+    where: >
+      docs/tasks/access-revoke/plan.md (mtime 20:13:13 +0200) and
+      docs/tasks/access-revoke/contract.yaml (mtime 20:10:42 +0200) vs the
+      dispatch's frozen md5s.
+    problem: >
+      The two artifacts this round is asked to judge were rewritten after the
+      hash check passed and while the review was in progress. At 18:09:48Z all
+      three hashes matched; at 18:20:24Z plan.md and contract.yaml differ, while
+      security-posture (the third input) is untouched. A verdict written now
+      would either judge the superseded text (wrong evidence) or the unfrozen
+      text (no contract to judge against), and it would race whatever round-3
+      fix is still being written.
+    consequence: >
+      The panel would record a pass or fail that no hash supports, and the author
+      would be answering ids pinned to line numbers that no longer exist.
+    fix: >
+      Re-freeze both files (record the new md5s), then re-dispatch round 4. If the
+      20:13 plan is the intended deliverable, say so and hand over its hashes as
+      the frozen values; the round-3 fix appears to be mid-flight, so the panel
+      should wait for the writer to finish before the round is re-run.
+    withheld: >
+      Content findings are deliberately not filed. The five questions asked of
+      this round (uncovered sinks, false UI sentences, REQ-09 removal, the §6a
+      counter, OPEN-1's bound and P1.5) were each answered for the frozen text
+      and several of those answers are now moot — e.g. the frozen §11a bullet
+      '`tools/list` omits blocked tools' is gone from the on-disk plan, and the
+      frozen contract's acceptance line 35 ('or in an activity row') is replaced
+      by a counter test on the on-disk contract. Filing them would be false
+      evidence against the current document.
+
+answers:
+  note: >
+    Not scored this round: the inputs moved. Recording the shape only, so the
+    re-dispatched round does not have to rediscover it.
+  q1_sinks: >
+    For the frozen text the one sink v1 promised and could not cover was the
+    session title: `Hub::call_title` (hub/sessions.rs:170-183) truncates the
+    first line to 60 chars while the secret is 64 hex, and the frozen §6 rule
+    ("redact_secret of the live secret", pointed at a helper "called from
+    state.rs") fires only on a full 64-char occurrence — so the plan's own title
+    test could not be written, and hub/sessions.rs was absent from the §8 file
+    list. Re-check this against the rebuilt §6 before the next verdict.
+  q2_ui: >
+    Two frozen sentences ran ahead of the evidence: "Revoking ends the link, the
+    images and the path" (rotation ends this app's route, not reachability — §12
+    says Stop is the only action that ends reachability) and "Stop deletes the
+    tunnel identity, so a restart comes back on a different hostname" (no §10
+    experiment records what hostname a new registration receives).
+  q3_req09: >
+    Removing REQ-09 removes no capability hole — a Deny tool still answers
+    -32001 at the gate (hub/tools.rs:391-412) — but the frozen plan still listed
+    "`tools/list` omits blocked tools" as a v1 deliverable in §11a while §12 said
+    the opposite, which is a truth defect a reader would not expect. The
+    on-disk §11a no longer carries that bullet; confirm it is gone everywhere
+    before scoring.
+  q4_counter: >
+    The frozen §6a was not tight enough to stop the counter lying: no owner was
+    named for the once-a-minute tick (hub/ has no timer), the increment "in both
+    handlers" forces it into `http::not_found` (http.rs:55), which is also the
+    tombstone-404 handler (http.rs:142-146) — a deleted session id would be
+    counted as a dead secret — and `since`/`last_row` were declared but never
+    used. The on-disk contract now carries a counter test at line 37; verify the
+    increment site and the tick owner are specified, not just the test.
+  q5_open1_p1_5: >
+    OPEN-1's bound was wrong on one fact and right on the conclusion: this tree
+    advertises read/write/edit/bash/skill (tools/core/src/main.rs:38-56; fs has no
+    glob and no grep), so "the remaining allowed defaults are `read`, `glob`,
+    `grep`" names two tools that do not exist; `read` does take absolute paths
+    (tools/fs/src/lib.rs:38-51), so the stated consequence — `~/.ssh`, `~/.env`
+    and the state dir stay readable — holds. P1.5 does cover the advertisement,
+    briefing and listChanged sides of what REQ-09 would have done, and it is
+    implementable because `tools_union` already re-reads the registry per call
+    and inserts routes before returning (hub/tools.rs:187-242), and the Servers
+    page reads `tools_of` not `tools_union` (bionichat/src/state/servers.rs:32),
+    so filtering advertisement does not hide the row the owner needs to
+    re-allow. What P1.5 still does not say: whether an `Ask` tool is hidden
+    (P1.1 makes `ask` the default for mutating tools, and an advertised `ask`
+    tool parks 60 s per call), and which of its two options — emit listChanged
+    or declare the list a session snapshot — is chosen.

@@ -1,0 +1,436 @@
+reviewer: sources
+round: 1
+verdict: fail
+audited_at: "2026-12-01T19:46+02:00"
+documents:
+  - docs/tasks/access-revoke/contract.yaml
+  - docs/tasks/access-revoke/plan.md
+  - docs/tasks/security-posture/plan.md
+
+method: |
+  Every version read from Cargo.lock / the installed crate source, never from memory.
+  Every file:line re-read with awk on this box. Every gate re-run, exit code quoted.
+  The axum path question was answered by compiling and running a probe against the
+  resolved axum 0.8.9 (scratch crate at /tmp/opencode/axumprobe, offline, exit 0).
+  The MCP spec was opened at the version this server advertises, and at the current one.
+  No repository file was edited.
+
+# ---------------------------------------------------------------- the 9 asked checks
+checks:
+  - id: C-01
+    question: "Every file:line reference still points at what the plan says"
+    result: pass
+    checked_with: "awk 'NR>=A && NR<=B' on each path, prefixed crates/bionichat-core/src/ or crates/bionichat/src/"
+    evidence: |
+      publish.rs:38-70 -> with_token(42), token_matches(52-69) — matches "arms, constant-time".
+      mod.rs:344-362 -> `armed` snapshot(344-348) + `/mcp` swapped to not_found(356-362).
+      http.rs:43-57 -> post_mcp_guarded(43-53), 404 on mismatch(49-51), not_found(55-57).
+      publish.rs:57-59 -> `let Some(expected) = guard.as_deref() else { return true; };`
+      connection.rs:66 -> `tx.copy(format!("{}/mcp", base.trim_end_matches('/')));`
+      tunnel/src/main.rs:9-10 -> doc comment; 110-118 -> `if args.revoke {` .. `}`.
+      request_log.rs:31 -> `path: &'a str,`; :85 -> `path,` in the Record.
+      request_log.rs:120 -> `use std::os::unix::fs::OpenOptionsExt as _;`
+      app.rs:91 -> `let mut bytes = [0u8; 12];` (mint is 96 bits).
+      mod.rs:341 -> `TcpListener::bind(("127.0.0.1", self.port))`.
+      sizes: tunnel.rs 450, registry.rs 450, state.rs 559, hub/tools.rs 544,
+      state/scenes.rs 520, projects.rs 452, tools/fs/src/lib.rs 575 — all exact.
+      hub/activity.rs (164 lines) and settings/servers.rs (154) both exist.
+    caveat: "Every `hub/...` and `app.rs` ref is unrooted and does not resolve from the repo root; see S-09."
+
+  - id: C-02
+    question: "`with_token` has no caller"
+    result: pass
+    checked_with: "rg -n 'with_token' --glob '!target' --glob '!vendor' ."
+    evidence: |
+      One hit in code: crates/bionichat-core/src/hub/publish.rs:42 (the definition).
+      Every other hit is prose in the two plans/contract. Nothing calls it.
+      Corroborated: `armed` is only ever false today, so `/mcp` always routes to
+      post_mcp (mod.rs:358-362) — the tunnel URL alone is the credential, as claimed.
+
+  - id: C-03
+    question: "axum parses `/s/{token}/mcp` as written, with a 64-char hex token (dots, dashes)"
+    result: pass
+    checked_with: "Cargo.lock axum 0.8.9 / matchit 0.8.4; probe at /tmp/opencode/axumprobe (axum 0.8.9, offline) — exit 0"
+    evidence: |
+      Cargo.lock:453-454 axum 0.8.9; Cargo.lock:2314-2315 matchit 0.8.4.
+      Existing route already uses the 0.8 brace syntax: mod.rs:350 `/s/{token}/mcp`.
+      Probe results (real HTTP over a bound listener):
+        64-hex            -> 200, Path<String> = the 64 chars
+        token with a dot  -> 200, dot kept inside the one segment
+        token with a dash -> 200, dash kept inside the one segment
+        /s/wrong/mcp      -> 200 at the router, 404 must come from token_matches
+        /s//mcp           -> 200 at the router, Path<String> = "" (empty segment matches)
+        /s/<64>/x/mcp     -> 404 (no such route)
+      So: the path parses, and a 64-char lowercase-hex secret needs no encoding.
+      Two consequences the plan must carry:
+      (a) `/s//mcp` reaches the handler with an empty token; only token_matches
+          saves it. That is exactly why REQ-08's "uniform arming" is load-bearing.
+      (b) A wrong token is a route hit, not a route miss, so the 404 is produced by
+          the handler and the rate limiter can see every wrong attempt. Good.
+
+  - id: C-04
+    question: "getrandom 0.2: `getrandom(&mut [u8])` for 32 bytes, already a direct dependency"
+    result: pass
+    checked_with: "cat crates/bionichat-core/Cargo.toml; Cargo.lock; cargo tree -p bionichat-core -i getrandom@0.2.17; read the crate source"
+    evidence: |
+      Cargo.toml:12 `getrandom = "0.2"` — a direct dependency of bionichat-core.
+      Cargo.lock:1593-1594 resolves it to 0.2.17. `cargo tree -i getrandom@0.2.17`
+      shows exactly one dependent: bionichat-core v0.1.0.
+      getrandom-0.2.17/src/lib.rs:370 `pub fn getrandom(dest: &mut [u8]) -> Result<(), Error>`
+      — the call shape in the plan is right, and there is no length limit at 32 bytes.
+      Already used the same way: app.rs:92 `getrandom::getrandom(&mut bytes).expect(...)`.
+      32 bytes -> 64 lowercase-hex chars is arithmetic, not a claim.
+      Windows backend exists (getrandom-0.2.17/src/windows.rs:22 RtlGenRandom), so the
+      `cfg(unix)` problem that killed `/dev/urandom` does not come back here.
+      Contract constraint "No new dependency" holds: nothing new is added.
+
+  - id: C-05
+    question: "Unix mode 600 claim: does request_log.rs really use OpenOptionsExt, and what happens on Windows"
+    result: fail
+    checked_with: "rg -n 'OpenOptionsExt|\\.mode\\(' --glob '!target' --glob '!vendor' crates tools; read lib.rs:23-27; rustc probe of write_atomic's exact sequence; stat on the live state dir"
+    evidence: |
+      Yes: request_log.rs:118-122 is the only `mode(0o600)` in the repo, guarded by
+      `#[cfg(unix)]`. On Windows the block compiles out and NO mode is applied.
+      Two defects follow — see S-01 (the plan names two mutually exclusive write paths)
+      and S-02 (the unqualified "mode 600" in the contract, and Windows).
+    must_say: |
+      The plan must say, in §2, all three of:
+      1. Unix: the file is created with `mode(0o600)` via OpenOptionsExt — and the write
+         must therefore NOT go through `write_atomic` as it exists (S-01).
+      2. Windows: `mode(0o600)` is a no-op. The only protection there is the ACL of
+         `%LOCALAPPDATA%\bionichat` (app.rs:56-58). Say that, or say the file is
+         unprotected on Windows.
+      3. The guarantee is on create, not on an existing file: `options.mode()` in
+         request_log.rs only applies when the file is created, so a pre-existing
+         world-readable file is never fixed. Measured: a rustc probe reproducing
+         request_log.rs:115-123 on an existing 0644 file leaves it at 0644
+         (`mode after open+mode(0600) on an existing 644 file = 644`). Same trap
+         applies to access.json, so the write path must also chmod an existing file
+         (or the plan must say the 600 is a first-write-only guarantee).
+
+  - id: C-06
+    question: "The tunnel helper's --revoke semantics"
+    result: pass
+    checked_with: "read tools/tunnel/src/main.rs in full; read vendor/opentunnel/src/client.rs:142-194 and api.rs:154-160"
+    evidence: |
+      `--revoke` runs before anything else in the runtime block (main.rs:110-117):
+        1. `client.remove(&profile)` -> DELETE /api/tunnel/{id} (api.rs:154-160), 404 tolerated;
+        2. `Client::remove` then deletes the LOCAL identity file (`storage.remove(profile)`,
+           client.rs:193) — the plan's "deletes the tunnel server-side" omits this half;
+        3. prints `revoked <profile>` to stdout, returns Ok(()) -> exit 0;
+        4. it does NOT block and does NOT serve: the function returns, `main` returns.
+      Next start: `ensure()` (client.rs:142) finds no stored identity -> `create()`
+      (client.rs:101-125) -> POST /api/tunnel -> the server assigns a new id and a new
+      `hostname`. So "next start mints a new hostname" is true, and the mechanism is the
+      deleted local identity, not a server-side rename.
+      Failure paths: DELETE error -> stderr + non-zero exit. And, before all of this,
+      main.rs:76-88 binds port+2 as a lock and `exit(3)` if a helper already runs — so
+      `--revoke` FAILS with exit 3 while the tunnel is up. See S-10.
+
+  - id: C-07
+    question: "Wrong secret -> 404 vs the MCP spec"
+    result: pass
+    checked_with: "https://modelcontextprotocol.io/llms.txt -> /specification/2025-06-18/basic/authorization.md (the version hub/mod.rs:304 advertises) and /specification/2026-07-28/basic/authorization/index.md (current)"
+    evidence: |
+      hub/mod.rs:301-305 echoes the client's `protocolVersion` and defaults to
+      "2025-06-18", so 2025-06-18 is the version to hold the plan against; the
+      current 2026-07-28 page was opened too and says the same three things.
+      Quote, 2025-06-18, Purpose and Scope:
+        "Authorization is **OPTIONAL** for MCP implementations. When supported:
+         Implementations using an HTTP-based transport **SHOULD** conform to this specification."
+      Quote, Error Handling table: "401 | Unauthorized | Authorization required or token invalid"
+      Quote, Token Handling: "Invalid or expired tokens **MUST** receive a HTTP 401 response."
+      Quote, Token Requirements: "Access tokens **MUST NOT** be included in the URI query string"
+      Reading: the 401 MUST is scoped to OAuth access tokens, and the server implements
+      no OAuth authorization, so a path capability returning 404 does not break a MUST.
+      The only MUST that governs where a credential may live bans the QUERY string; it
+      says nothing about a path segment. So "wrong secret -> 404" is spec-compatible,
+      and it is also the better client behaviour: no 401 means no client starts an OAuth
+      probe against a server that has no authorization server.
+      Plan §9's paraphrase ("requires them only if authorization is implemented the OAuth
+      way") is a fair reading but not the spec's words; see S-08 for the unverified half
+      of that same paragraph.
+
+  - id: C-08
+    question: "The security plan's numbers, re-measured"
+    result: fail
+    checked_with: "find|wc -l per crate; wc -l|sort -rn; rg -c '#\\[(tokio::)?test\\]'; cargo test --workspace; cargo clippy --workspace --all-targets -- -D warnings"
+    evidence: |
+      bionichat        23 files  5,790 lines  -> exact
+      bionichat-core   32 files  6,844 lines  -> exact
+      tools             5 files  1,294 lines  -> exact
+      top 7 by size: 575 / 559 / 544 / 520 / 452 / 450 / 450 -> exact, same order
+      "12.6k lines": 5,790 + 6,844 = 12,634 -> true for the two crates; with tools it is
+      13,928. The table lists tools separately, so the sentence is defensible but loose.
+      "no file over 575": true (575 is the max, tools/fs/src/lib.rs).
+      clippy --workspace --all-targets -- -D warnings -> exit 0.
+      cargo test --workspace -> exit 0: core 98 passed, bionichat 23 passed,
+      ergonomics 1 passed (its SCENES const has 24 entries: live..folded).
+      So "core 98 tests, app 23 unit + 1 ergonomics over 24 scenes" is exact.
+      WRONG: §4 "122 tests plus a 24-scene ergonomics gate" — 98 + 23 + 1 = 122 already
+      includes the ergonomics test; "plus" makes it 123. See S-06.
+
+  - id: C-09
+    question: "hub/sessions.rs 19 unwrap/expect, and are they test code"
+    result: pass
+    checked_with: "rg -c 'unwrap\\(\\)|expect\\(' crates/bionichat-core/src/hub/sessions.rs; rg -n 'unwrap\\(\\)|expect\\(|cfg\\(test\\)|mod tests'; rg -o 'expect\\(\"[^\"]*\"\\)' | sort | uniq -c"
+    evidence: |
+      Count is 19 — the number is right.
+      All 19 are `.expect("<x> lock")` on a Mutex: active 4, clients 8, deleted store 2,
+      projects 1, replaced 2, store 2. Zero `unwrap()` (rg exit 1).
+      None are test code: there is no `#[cfg(test)]` and no `mod tests` in the file
+      (rg exit 1), and the file is 354 lines with the matches running 61..331.
+      So the framing "a panic in a server path" is accurate, but the shape matters:
+      these are poisoned-lock expects, and the rest of the crate already survives
+      poisoning with `unwrap_or_else(|poisoned| poisoned.into_inner())`
+      (publish.rs:43-46, request_log.rs:44-45, mod.rs:345-347). See S-07.
+
+# ---------------------------------------------------------------- defects
+findings:
+  - id: S-01
+    severity: Blocker
+    claim: |
+      access-revoke plan §2: "mode 600 (`OpenOptionsExt` on unix, like `request_log.rs:120`)"
+      and, four lines later, "Atomic write through the existing `write_atomic` helper."
+    checked_with: |
+      read crates/bionichat-core/src/lib.rs:23-27; rustc probe reproducing write_atomic's
+      exact sequence, then `stat -c '%a'`; `rg -n 'OpenOptionsExt|\.mode\(' crates tools`
+    result: |
+      The two bullets are mutually exclusive. `write_atomic` is
+        std::fs::write(&temp, text)?;  std::fs::rename(&temp, path)
+      and `std::fs::write` creates with the default 0666 & ~umask. Measured on this box
+      (umask 002): the file lands at mode **664** — group-writable, readable by every
+      local user. Under the usual 022 it is 644. Either way the secret is world-readable,
+      which is the exact opposite of REQ-02.
+      `OpenOptionsExt`/`mode(0o600)` exists in exactly ONE place in the repo —
+      request_log.rs:120-121 — inside a different helper (`open_append`), not in
+      `write_atomic`. So "like request_log.rs:120" cannot be satisfied by reusing
+      `write_atomic`, and the plan does not say which of the two wins.
+      Context: the live state dir is 775 and every existing file in it is 664, so the
+      600 is a real improvement — but only if it is actually applied.
+    fix: |
+      Name one write path in §2 and make it explicit: write `access.tmp` with
+      `OpenOptions::new().write(true).create_new(true).mode(0o600)` on unix, then
+      `std::fs::rename` it over `access.json` (rename keeps the inode's mode). Say in
+      one clause why `write_atomic` is not reused: it cannot carry a mode. Do not add a
+      second, silent variant — state whether the helper is extended in lib.rs or a
+      local function in access.rs is used.
+
+  - id: S-02
+    severity: Major
+    claim: |
+      contract REQ-02: "persisted in `access.json` (mode 600)"; plan §2: "mode 600
+      (`OpenOptionsExt` on unix ...)". The audit brief says "the app ships there [Windows]".
+    checked_with: |
+      read request_log.rs:118-122; read app.rs:25-70 (state_dir); README.md:81-88
+    result: |
+      The plan is right that the mechanism is unix-only; the contract is not, and neither
+      says what Windows does. On Windows `#[cfg(unix)]` compiles out: no mode, no ACL
+      change, the file simply inherits the directory ACL. The state dir there is
+      `%LOCALAPPDATA%\bionichat` (app.rs:56-58), which is user-private by default — that
+      is the whole protection, and it is unstated.
+      The brief's premise is also wrong: this repo does NOT ship Windows today.
+      README.md:86 "No packaging: no installer, no zip", README.md:87 "Windows and macOS
+      are untested. Rune supports both; nobody has run this build there." Windows code
+      paths exist (state_dir, hide_window, bash, docs/tasks/windows-*), so the port is
+      in progress, not shipped.
+    fix: |
+      Make REQ-02 and plan §2 say: "unix: created 0600; Windows: no mode exists — the file
+      relies on the %LOCALAPPDATA%\bionichat ACL, which is user-private by default; not
+      verified because the Windows build is untested (README:87)." One sentence. Either
+      that, or scope the requirement to unix explicitly and list Windows as an OPEN item.
+      Do not leave "mode 600" standing alone as a security property.
+
+  - id: S-03
+    severity: Major
+    claim: |
+      contract acceptance #1: "core test: armed hub rejects `/mcp` (404) and
+      `/s/wrong/mcp` (404), accepts `/s/<right>/mcp` (200)".
+    checked_with: |
+      rg -n 'TcpListener' crates/bionichat-core/src -> only mod.rs:341;
+      read hub/tests/http.rs:36-45 (tests call post_mcp directly, never the Router);
+      read mod.rs:339-369; rg 'tower' in every manifest -> exit 1
+    result: |
+      Not reachable with the harness that exists. The two things the test must observe —
+      that `/mcp` is routed to not_found, and that `/s/{token}/mcp` reaches the guarded
+      handler — are built inside `Hub::serve` (mod.rs:349-365), which binds a socket and
+      is called by no test. The existing http tests bypass the router entirely
+      (`crate::hub::http::post_mcp(State(...), ...)`, http.rs:44).
+      A test cannot simply bind port 0 either: `serve()` binds `self.port` and returns
+      `Result<(), String>`, never the bound address, so the test could not find the port.
+      An in-process router test needs `tower::ServiceExt::oneshot`; tower 0.5.3 is in
+      Cargo.lock but declared in no manifest, and the contract says "No new dependency".
+    fix: |
+      Pick one and write it in §3/§8, because the builder will otherwise invent it:
+      (a) extract `fn router(self: &Arc<Self>) -> axum::Router` from `serve()` and test
+          it with tower as a dev-dependency (same package, new manifest line — say
+          whether that violates "No new dependency");
+      (b) test `post_mcp_guarded` directly for the 404/200 half, and cover the `/mcp`
+          swap with a unit test on the `armed` decision, naming the routing as untested;
+      (c) make `serve()` report the bound port so a test can dial it.
+      Whichever is chosen, acceptance #1 must name the test that proves it.
+
+  - id: S-04
+    severity: Blocker
+    claim: |
+      contract REQ-05: "the tunnel stops and its hostname is revoked, so the old host
+      stops resolving for anyone"; plan §4.2 and security plan §2 both repeat it.
+    checked_with: |
+      read vendor/opentunnel/src/client.rs:142-194, api.rs:154-160;
+      rg -i 'hostname|delete|remove|revoke' vendor/opentunnel/README.md vendor/opentunnel/VENDOR.md -> no hits
+    result: |
+      The local half is proven (C-06): DELETE /api/tunnel/{id} then the local identity
+      file is deleted, and the next `ensure()` calls `create()` which asks the server for
+      a brand-new tunnel. So a NEW hostname is certain.
+      What is NOT verified, and cannot be from the vendored copy, is that the DELETE frees
+      the OLD hostname at the provider's DNS. The vendor README documents no such
+      behaviour, and the plan's own risk table does not cover "the hostname keeps
+      resolving to a dead tunnel". I did not run the destructive probe against the live
+      tunnel, so by the audit rule this is a Blocker, not a pass.
+    fix: |
+      Settle it once, non-destructively: create a throwaway profile
+      (`bionichat-tunnel --port 18787 --profile probe`), note the hostname, kill it,
+      `bionichat-tunnel --revoke --profile probe`, then `dig +short <old hostname>` and
+      `curl -sS -o /dev/null -w '%{http_code}' https://<old hostname>/logo.svg` until it
+      stops answering; record the time to fail. Put the result in the plan as the
+      evidence for REQ-05, or soften REQ-05 to what is provable ("the tunnel is deleted
+      server-side and the local identity is destroyed, so a restart cannot revive the old
+      host").
+
+  - id: S-05
+    severity: Minor
+    claim: |
+      access-revoke plan §1 table: "no rate limiting of any kind | `rg 'rate|governor' hub/` -> none"
+    checked_with: |
+      rg -n -i 'rate|governor' crates/bionichat-core/src/hub/ ; then the precise probe
+    result: |
+      The conclusion is true, the cited command is not: `rg 'rate|governor' hub/` returns
+      ~40 lines (every `crate::`, `migrate_*`, `separated`). A reader re-running the
+      quoted command sees output and cannot tell what was concluded.
+      Precise probe that does support it:
+        rg -n 'TOO_MANY_REQUESTS|429|rate_limit|RateLimit|governor|leaky' crates tools
+          -> one false positive (an SVG path literal in sidebar.rs:21)
+        rg -n 'RETRY_AFTER|retry-after' crates tools -> exit 1, no hits
+      So: no 429 anywhere, no Retry-After anywhere.
+    fix: "Quote the precise probe in the fact table, not the one that matches `crate`."
+
+  - id: S-06
+    severity: Minor
+    claim: |
+      security-posture plan §4: "clippy clean at `-D warnings`, 122 tests plus a 24-scene
+      ergonomics gate"
+    checked_with: "cargo test --workspace (per-target 'test result:' lines), exit 0"
+    result: |
+      Measured: core 98, bionichat 23 unit, ergonomics 1 -> 122 total, and the ergonomics
+      test IS one of the 122. So "122 tests plus a 24-scene ergonomics gate" counts it
+      twice (123). The §-top table on line 9 states it correctly ("core 98 tests, app 23
+      unit + 1 ergonomics over 24 scenes"), so §4 contradicts its own table.
+      Everything else in the row is exact: clippy exit 0, 24 scene names in
+      ergonomics.rs:197-222.
+    fix: "Either '122 tests, one of them the 24-scene ergonomics gate' or '121 unit tests plus the 24-scene gate'."
+
+  - id: S-07
+    severity: Minor
+    claim: |
+      security-posture plan §1 table and §4: "`hub/sessions.rs` has 19 `unwrap`/`expect`"
+      and "a panic in a request path kills the hub and every connected client".
+    checked_with: "rg -c / rg -n / rg -o on crates/bionichat-core/src/hub/sessions.rs; rg -n 'cfg\\(test\\)'"
+    result: |
+      Count 19 is exact and none are test code (no `#[cfg(test)]`, no `mod tests` in the
+      file). But all 19 are `.expect("<name> lock")` on a Mutex — zero `unwrap()`. The
+      real defect is narrower and more fixable than "19 unwraps": sessions.rs panics on a
+      poisoned lock while the rest of the crate deliberately survives poisoning with
+      `unwrap_or_else(|poisoned| poisoned.into_inner())` (publish.rs:43-46,
+      request_log.rs:44-45, mod.rs:345-347). A panic on poison only fires after another
+      thread already panicked — so this is a blast-radius bug, not a first-cause bug.
+    fix: |
+      Reword the row to "19 poisoned-lock `expect`s; the crate elsewhere recovers" and
+      point the refactor at the pattern, not at a count. If it stays a count, add the
+      qualifier so the next agent does not grep for `unwrap()` and find none.
+
+  - id: S-08
+    severity: Major
+    claim: |
+      security-posture plan §2: "approval prompt for `ask` | missing, so Ask is not offered
+      | `hub/approval.rs` posts to no listener"; and §1: "the policy file allows all three
+      by default because no approval prompt exists"; plan access-revoke §9: "it is the only
+      shape every client (Claude, Gemini, ChatGPT connectors) accepts today".
+    checked_with: |
+      read crates/bionichat-core/src/hub/approval.rs in full; rg for resolve/resolve_session
+      callers; rg -n 'ASK_TIMEOUT' crates/bionichat-core/src/hub/mod.rs
+    result: |
+      Two problems, one of them a wrong mechanism:
+      (a) approval.rs does not post anywhere. `ask()` parks a `oneshot::Sender<bool>` in
+          `self.pending` (approval.rs:96-108), optionally emits an `approval-requested`
+          event to an `EventSink` (110-120), then waits `self.ask_timeout` = 60 s
+          (mod.rs:63 ASK_TIMEOUT). `Hub::resolve`/`resolve_session` has no caller outside
+          tests (only hub/tests/rpc.rs, hub/tests/approvals.rs). So the accurate sentence
+          is "the hub parks the prompt and waits 60 s; nothing calls resolve()".
+          The 60 s in the P1.5 plan is right — it already exists.
+      (b) "the only shape every client accepts today" is a claim about three third-party
+          products. Nothing on this box tests it, and I could not verify it. It is
+          load-bearing: §9's whole skip argument rests on it.
+    fix: |
+      (a) Replace the evidence cell with the real mechanism; it also tells the planner
+          that P1.5 needs a caller for `resolve`, not a network path.
+      (b) Either name the probe (paste the new `/s/<token>/mcp` URL into each of the three
+          connectors and record the result) or drop the sentence to "a URL with a path is
+          what these connectors already accept for other servers — untested here".
+
+  - id: S-09
+    severity: Minor
+    claim: |
+      Every `file:line` reference in both plans, e.g. "hub/publish.rs:38-70".
+      One specific row: access-revoke §1 "guarded route is `/s/{token}/mcp`, wrong secret
+      -> 404 | `hub/http.rs:43-57`".
+    checked_with: "test -f on the literal path; awk on the rooted path"
+    result: |
+      The refs resolve only under `crates/bionichat-core/src/` (or `crates/bionichat/src/`);
+      `hub/publish.rs` does not exist at the repo root, and `app.rs` exists in three
+      places. Every reference in both plans was re-read at the rooted path and each one
+      matched its claim (see C-01) — the problem is only that a reader, or a script,
+      cannot follow them.
+      The one row that is imprecise beyond rooting: http.rs:43-57 holds the handler and
+      the 404, but the route string `/s/{token}/mcp` lives at mod.rs:350. The row claims
+      to cite the route and cites the handler.
+    fix: |
+      Use repo-relative paths in the fact tables (`crates/bionichat-core/src/hub/publish.rs:38-70`),
+      and split that row: route at `mod.rs:350`, handler and 404 at `http.rs:43-57`.
+
+  - id: S-10
+    severity: Minor
+    claim: |
+      access-revoke plan §4.2: "send `--revoke` to the tunnel helper through the existing
+      supervisor"; security-posture §2: "revoke the hostname | helper supports it
+      (`--revoke`), no UI".
+    checked_with: "read tools/tunnel/src/main.rs:73-88; read crates/bionichat-core/src/tunnel.rs:180-228; rg '\\.revoke\\(' crates tools"
+    result: |
+      `--revoke` cannot run while a helper is up: main.rs:76-88 binds `port+2` as a lock
+      and exits 3 with "another bionichat tunnel is already running" BEFORE reaching the
+      revoke branch. The plan is still correct, because the supervisor already does the
+      right thing — `Tunnel::revoke()` (tunnel.rs:182-219) calls `self.stop().await` first,
+      then runs the helper with a 30 s timeout, checks the exit status, and sets the link
+      `off`. That method has no caller (`rg '\.revoke\(' -> exit 1`), so §7's file list is
+      right to omit tunnel.rs: the work is a UI caller, not a new supervisor path.
+      The constraint is real and unstated, though: any implementation that spawns
+      `--revoke` without stopping the child first fails with exit 3 and a confusing error.
+    fix: |
+      Add one line to §4.2: "`Tunnel::revoke()` (tunnel.rs:182) already stops the child
+      before spawning `--revoke`; reuse it — spawning `--revoke` directly fails with exit 3
+      while a helper holds the port+2 lock." That also tells the planner the P0.4 item is
+      a UI wiring, not new tunnel code.
+
+# ---------------------------------------------------------------- open
+open:
+  - id: O-01
+    question: "Does the provider free the hostname on DELETE /api/tunnel/{id}?"
+    why: "REQ-05 says the old host stops resolving; the vendor copy documents no such behaviour."
+    probe: "throwaway profile create -> kill -> --revoke -> dig +short and curl until it stops answering; record the time."
+  - id: O-02
+    question: "Do the three connectors accept a URL whose path carries the secret?"
+    why: "plan §9 rests the whole skip argument on it."
+    probe: "paste https://<host>/s/<64 hex>/mcp into Claude, Gemini and ChatGPT custom connectors; record each."
+  - id: O-03
+    question: "Does the ergonomics gate actually need $DISPLAY?"
+    why: "it printed 'cannot open the display: $DISPLAY variable not set' yet passed in 29 s; the access plan adds a masked scene fixture and will be judged by this gate."
+    probe: "run `cargo test -p bionichat --test ergonomics` with DISPLAY unset and read whether it skips or renders headless."

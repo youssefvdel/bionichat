@@ -1,0 +1,266 @@
+reviewer: zoomout
+round: 8
+target: plan
+confirm_round: true
+verdict: fail
+
+reviewed:
+  - docs/tasks/access-revoke/plan.md
+  - docs/tasks/access-revoke/contract.yaml
+  - docs/tasks/access-revoke/probe.md
+  - docs/tasks/security-posture/plan.md
+  - docs/tasks/access-revoke/review/zoomout.round7.yaml
+
+md5:
+  verified_true: true
+  docs/tasks/access-revoke/plan.md: b686e14ab834fbcb183cb60abfcee929
+  docs/tasks/access-revoke/contract.yaml: f395450030e48e568e03d76d5530e224
+  docs/tasks/security-posture/plan.md: 6c7d60aac4c6f035f0580d73b6f5d3f7
+  docs/tasks/access-revoke/probe.md: 131a40520d4550514c3e77383ba58690
+  note: >
+    These differ from the hashes recorded in zoomout.round7.yaml (74c9306d, 54de6fee,
+    513c8fc9). The documents were revised after round 7; the hashes supplied for this round
+    match the tree on disk, so this review is of the current revision.
+
+reverified_on_box:
+  - "request_log.rs:19 SECRET_HEADERS (5 names, no referer); :67 only those names are redacted; :85 path written; :88 body written verbatim"
+  - "log_http is the single path writer: capture (mod.rs:388) passes path into it; no second path write site exists"
+  - "activity.rs:100 note, :105 arguments: call.arguments.clone(), :107 result verbatim, :115 call_title (note starts at :100, not :100-113 for the whole block)"
+  - "http.rs:43-53 post_mcp_guarded compares before body parse; :55-57 not_found() argument-free; :113-124 eprintln prints referer/origin/x-request-id values verbatim"
+  - "mod.rs:345-349 the `armed` snapshot; :357-361 the bare-/mcp branch; :371-389 capture wraps the whole router"
+  - "publish.rs:44-51 with_token; :52-66 token_matches, :55-56 returns true when unarmed; no `token()` accessor exists; token field mod.rs:115 Mutex<Option<String>>"
+  - "images: mod.rs:108 VecDeque, no clear method in publish.rs"
+  - "tunnel.rs:25 READY_TIMEOUT 60 s; :364 target {public}/mcp; :369 .post()"
+  - "crates/bionichat-core/src/main.rs:30 prints http://127.0.0.1:{port}/mcp; the file has no poll loop (serve().await is the last statement)"
+  - "crates/bionichat/src/main.rs:89-95 the window's 400 ms poll tick (sleep 400 ms, then read hub state)"
+  - "measured now, umask 002: ~/.local/share/bionichat 775; activity.jsonl 664, sessions.json 664, tunnel.log 664; requests.jsonl 600; ~/.cache/bionichat/jobs 775 and every *.log 664"
+  - "axum 0.8.9 in Cargo.lock:454; getrandom 0.2 at core Cargo.toml:12; lib.rs:23-27 write_atomic; app.rs:25 state_dir"
+  - "connection.rs:66 still copies format!(\"{}/mcp\", base.trim_end_matches('/')); policy.rs:25 still `let _ = read_only;`; app.rs:106 still .or_insert(Decision::Allow); sessions.rs 19 `expect(\"` "
+
+# ------------------------------------------------------------------ closed
+closed:
+  - id: Z-25
+    severity_was: Major
+    quote: >
+      plan.md:103-104 "| request log: every header value, and the body | both |
+      `request_log.rs:65-80`; body built at `:88` |" and plan.md:108-109 "`SECRET_HEADERS`
+      (`request_log.rs:19-25`) gains `referer` and `origin`, so those never reach `log_http`
+      as raw strings." and plan.md:96-99 "Both rules run at every sink."
+    why_this_closes_it: >
+      The round-7 defect was that body and non-credential header values were governed by the
+      *pattern* helper, which cannot see a bare 64-hex value. Both sinks are now assigned
+      *both* rules, so `redact_secret(redact_path(x), hub.token())` runs on the body and on
+      every header value; a bare secret in a JSON-RPC argument or an `authorization: Bearer`
+      hex is caught by the string rule, not the shape rule.
+      The second form (a pasted `<host>/s/<secret>` with no `/mcp`) is also covered: verified
+      `log_http` is the only path writer — `capture` (mod.rs:388) hands the path to it — so the
+      404 path and `request_log.rs:85` are the same sink, and the string rule catches the
+      secret whatever its shape. Test at :117-118 covers path, header, body, referer, plain and
+      percent-encoded.
+
+# ------------------------------------------------------------------ open
+open:
+  majors: 6
+  minors: 10
+  ids:
+    [Z-01, Z-10, Z-21c, Z-29, Z-30, Z-31,
+     Z-02, Z-07, Z-12, Z-18, Z-20, Z-23, Z-27, Z-33, Z-34, Z-35]
+  closed_this_round: [Z-25]
+
+findings:
+  # ------------------------------------------------------------------ major
+  - id: Z-01
+    status: "still open — the round-7 fix was not applied"
+    severity: Major
+    where: "plan.md:111-112 (§6 Not sinks), plan.md:157-162 (§8 changed list); contract.yaml:25, :42; hub/activity.rs:105, :107; tools/bash/src/lib.rs:150"
+    quote: >
+      plan.md:111-112 "**Not sinks:** `tunnel.log` (no secret reaches it), tool **results** in
+      `activity.jsonl` (client output; REQ-06's stated limit), and
+      `~/.cache/bionichat/jobs/*.log` (out of v1)."
+    problem: >
+      Mode is untouched. §2:31-38 gives `write_atomic_private` to `access.json` only, and §8
+      lists no change to `hub/activity.rs`, `hub/sessions.rs` or `tools/bash` — re-checked, the
+      changed list at :159-162 is `lib.rs, app.rs, main.rs, hub/{mod,http,publish,request_log}.rs,
+      tunnel.rs, bionichat/{main,state}.rs, state/scenes.rs, settings/{connection,mod}.rs,
+      tests/ergonomics.rs, Cargo.toml`.
+    evidence: >
+      Measured this session under umask 002: dir 775, activity.jsonl 664, sessions.json 664,
+      tunnel.log 664, job logs 664. `note()` at activity.rs:105 stores `arguments:
+      call.arguments.clone()` and :107 `result` in that 664 file, so `bash -c 'curl -H x:<secret>'`
+      writes the live credential to a world-readable file even when the command prints nothing.
+      "Rotation is the remedy" (REQ-06) is false for the old value (§6:114-115 says a live-secret
+      rule cannot scrub it) and false for every other local account.
+    fix: >
+      Unchanged from round 7: one §2 line plus one §8 entry — activity.jsonl and sessions.json
+      through `write_atomic_private`, `OpenOptions::mode(0o600)` at activity.rs' append and
+      tools/bash:150 — and one §12 sentence saying whether existing 664 files are chmod-ed on
+      start.
+
+  - id: Z-10
+    status: "still open — unchanged"
+    severity: Major
+    where: "plan.md:68; contract.yaml:25 (REQ-06), :29 (REQ-08); crates/bionichat-core/src/main.rs:30"
+    quote: >
+      plan.md:68 "print `http://127.0.0.1:{port}/s/{secret}/mcp` (bare path only when `token()`
+      is None)"; contract.yaml:25 "The app never writes the secret into its own **logs or
+      text**"; contract.yaml:29 "The headless binary and the window both print the URL that
+      works: `/s/<secret>/mcp`."
+    problem: >
+      Two frozen requirements still contradict each other. Stdout under systemd, nohup or a unit
+      file is this app's own text with an unbounded lifetime; REQ-06's enumeration after the
+      colon does not exempt it, and no document says it is exempt. The headless binary prints
+      exactly that line today (main.rs:30), so the first unit file puts the live secret in the
+      journal, where it outlives every rotation.
+    fix: >
+      Unchanged from round 7: one sentence in REQ-06 and §12 — "stdout: the path with the secret
+      redacted; the full URL is in access.json (0600) and the window" — and REQ-08 says which.
+      Or delete "or text". Not both silent.
+
+  - id: Z-21c
+    status: "still open — unchanged"
+    severity: Major
+    where: "contract.yaml:42 vs :25; plan.md:103-115"
+    quote: >
+      contract.yaml:42 "The secret never appears in a log, a screenshot fixture or a tree dump;
+      fixtures use `\"0\"*64`." vs contract.yaml:25 "a tool *result* that contains the secret
+      (the client ran `cat access.json`) is stored verbatim in `activity.jsonl` and in
+      background job logs".
+    problem: >
+      The constraint still has no exception, while REQ-06 still states that a log this app
+      writes holds the secret verbatim. A judge applying :42 literally must fail the change; a
+      builder applying it literally must redact a sink v1 cut. This is the one contradiction
+      that decides pass/fail on the exact behaviour the narrowing exists to defer.
+    added_evidence: >
+      The same unqualified constraint is violated by v1's own gate: plan.md:191 runs
+      `call "$PUB/s/$SECRET/mcp"`, putting the live secret in curl's argv (readable in `ps` by
+      any local account) and in the tunnel provider's request log. Qualifying :42 to "a log this
+      app writes" fixes both sites; the argv exposure should be one §9 line saying so.
+    fix: >
+      "The secret never appears in a log this app writes — request log, stderr, tunnel.log,
+      session titles — in a screenshot fixture or in a tree dump. Tool output and tool arguments
+      are the stated limit in REQ-06."
+
+  - id: Z-29
+    status: "still open — narrowed: the driver is named, the promise is not"
+    severity: Major
+    where: "plan.md:130-131 (§6a); contract.yaml:27 (REQ-07), :37 (acceptance); crates/bionichat-core/src/main.rs"
+    quote: >
+      plan.md:130-131 "**Owner:** `pub fn flush_wrong_secret(&self)` on `Hub`, the minute check
+      inside it, called from the app's existing poll tick and from nothing else." vs
+      contract.yaml:27 "shown as a page row plus one activity line per minute carrying the
+      delta."
+    problem: >
+      Half the round-7 finding is fixed: the caller is named, and it is the window's 400 ms poll
+      (bionichat/src/main.rs:89-95). Verified the other half is not: `bionichat-core` has no poll
+      loop at all — main.rs ends at `prepared.hub.serve().await` — so "from nothing else" means
+      the headless shape never flushes. REQ-07 still promises one activity line per minute with
+      no window qualifier, and acceptance :37 is a core test that calls the flush itself, so it
+      passes while the systemd deployment writes no row ever.
+    fix: >
+      One of two, and say which: (a) a 60 s `tokio` task in `serve()` that calls
+      `flush_wrong_secret`, with a test that asserts the row appears with no UI calling it; or
+      (b) narrow REQ-07 and §6a to "page row always; activity line while the window runs" and
+      make acceptance :37 say so.
+
+  - id: Z-30
+    status: "still open — unchanged"
+    severity: Major
+    where: "plan.md:216 (§9), contract.yaml:38 (acceptance)"
+    quote: >
+      plan.md:216 `leak "$SECRET" "$STORE"` with `STORE=~/.local/share/bionichat` (:178);
+      contract.yaml:38 "`rg -lF -- \"$SECRET\" ~/.local/share/bionichat/` prints nothing".
+    problem: >
+      The scan still reads the tree whose `access.json` holds the secret by definition (§2:28,
+      §4:67; state_dir verified app.rs:25). `rg -lF` always prints access.json, `/tmp/leak.txt`
+      is never empty, and :214 exits 1 on a perfectly correct build. The only live check backing
+      "the secret never appears in a log" is red by construction, and it will be satisfied the
+      way broken gates always are — by editing the gate.
+    fix: >
+      Unchanged from round 7: scan the sinks, not the store —
+      `rg -lF -- "$SECRET" "$STORE"/{requests.jsonl*,activity.jsonl,sessions.json,tunnel.log}
+      ~/.cache/bionichat/jobs/` — and assert access.json is not in the list. Same line in :38.
+      Note this must land with Z-01's chmod, or the sink list is what any account reads anyway.
+
+  - id: Z-31
+    status: "still open — unchanged"
+    severity: Major
+    where: "plan.md:77-81 (§5), :146-151 (§7 table), :52-53 (§3); contract.yaml:35"
+    quote: >
+      plan.md:149 "| New link (the old one dies) | button + one line: connected clients stop
+      until they get the new URL. Irreversible. | — |"; plan.md:52-53 "`rotate_secret`: ... on
+      Err return Err and change nothing".
+    problem: >
+      `rotate_secret` returns `Result` and the card has no failure branch. On a full or read-only
+      state dir the save errors, the old secret stays live by design, and the page shows nothing
+      — no error, no row, no changed mask, and a `?` in the Slint callback would panic the window
+      thread. The contract proves the Err path exists (:35) but nothing proves the user is told.
+    fix: >
+      Unchanged from round 7: one §7 line — on Err the card keeps the old mask and the button and
+      shows `rotate failed: <err> — the old link is still live` — plus one §5 sentence and one
+      scene/test.
+
+  # ------------------------------------------------------------------ minor (carried, not blocking)
+  - id: Z-02
+    severity: Minor
+    status: "carried — security-posture §2 still has no opentunnel identity row; P1.3 deny-list at :97-99 still omits ~/.local/share/opentunnel/<profile>/"
+  - id: Z-07
+    severity: Minor
+    status: "carried — verified: policy.rs:25 `let _ = read_only;` and app.rs:106 `.or_insert(Decision::Allow)`; neither plan names it"
+  - id: Z-12
+    severity: Minor
+    status: "carried — §12:236-240 still has no post-leak checklist (authorized_keys, user units, crontab, git hooks, listening ports)"
+  - id: Z-18
+    severity: Minor
+    status: "carried — verified connection.rs:66 still copies `{base}/mcp`, the bare endpoint that 404s once armed; §8:161 changes the file, §4:73 never says what"
+  - id: Z-20
+    severity: Minor
+    status: "carried — OPEN-1 (:57-80) fixes the mechanism, not the durability; default_policies still or_insert(Allow)"
+  - id: Z-23
+    severity: Minor
+    status: "carried, narrowed — §7's four rows (:146-151) still have no sentence saying a holder of the current link produces no signal; R3:54 says it is stated in the UI"
+  - id: Z-27
+    severity: Minor
+    status: "carried — §2:40-41 `load` still 'never fail' while §4:67 uses it for the initial save; a failed first save advertises a secret that dies at restart"
+  - id: Z-33
+    severity: Minor
+    status: "carried — security-posture:66, :69, :77 still call the deny-list 'P1.2' (the list at :87-108 makes it P1.3); P1.6:108 still offers 'last-used time per secret' where R3:54 promises per-visit last-used + fingerprint"
+  - id: Z-34
+    severity: Minor
+    status: "carried — /healthz (:69) is still added inside the router capture wraps (mod.rs:371-389), so an unauthenticated caller writes the evidence file; nothing in §4/§6 says so"
+  - id: Z-35
+    severity: Minor
+    status: "carried — REQ-08:29 names the headless binary, REQ-05's control exists only in the window; §12:236-240 still gives the systemd owner no rotate"
+
+answers:
+  leak:
+    verdict: "yes — two open sinks, one new instance of the unqualified constraint"
+    named:
+      - "docs/tasks/access-revoke/plan.md:111-112 (with :157-162) — activity.jsonl's `arguments` and `result` and the bash job logs stay 664 in a 775 dir under a 755 home; measured now: activity.jsonl 664, jobs/*.log 664. The live secret a single command carries is readable by any local account for the life of the secret (Z-01)."
+      - "docs/tasks/access-revoke/plan.md:68 with contract.yaml:25/:29 — the headless binary prints the full secret to stdout, which is the journal under systemd; every rotation mints a new one and leaves the old one there (Z-10)."
+      - "docs/tasks/access-revoke/plan.md:191 — the gate itself runs `call \"$PUB/s/$SECRET/mcp\"`, putting the live secret in curl's argv and in the provider's request log; constraint :42 forbids this literally, which is the Z-21c contradiction, not a separate defect."
+  bypass:
+    verdict: "no new bypass"
+    checked:
+      - "post_mcp_guarded compares before the body is parsed (http.rs:48-51); the comparison is constant-time and length-checked (publish.rs:53-61); `/s//mcp` fails the length test"
+      - "bare `/mcp` becomes `post_mcp_bare`, refusing per request when `token().is_some() || public_url().is_some()` (plan:70); deleting the snapshot removes the stale-armed window"
+      - "`token_matches` fails closed when a secret is expected and absent (plan:60 -> publish.rs `public_url().is_none()`); the unarmed+unpublished hub still serves `/s/<junk>/` locally, which is the pre-existing shape and unreachable in v1 because `with_token` runs before `serve()` (plan:67)"
+      - "rotate saves before it swaps (plan:52-53), so a failed save cannot leave a mismatched secret/link pair"
+      - "`/files/{token}/{name}` carries no secret; the ring is cleared inside rotate (plan:52-53, acceptance :34)"
+      - "`/healthz` is content-free but logged (Z-34, Minor)"
+  false_statement:
+    verdict: "yes — three, all already carried"
+    named:
+      - "contract.yaml:27 — one activity line per minute is promised with no qualifier while plan:130-131 drives it 'from the app's existing poll tick and from nothing else' and the headless binary has no tick (Z-29)."
+      - "contract.yaml:42 — 'never appears in a log' with no exception, contradicted by :25 and by the plan's own gate at :191 (Z-21c)."
+      - "contract.yaml:25 vs :29 — 'never ... in its own logs or text' while REQ-08 requires printing the secret (Z-10)."
+      - "minor, carried: contract.yaml:54 (R3) promises per-visit last-used + fingerprint; security-posture P1.6:108 schedules 'last-used time per secret' and no fingerprint (Z-33)."
+
+verdict_note: >
+  One major closed (Z-25 — the body and header sinks now run both rules, and `log_http` is the
+  only path writer, so the pasted-URL 404 is covered too). Six remain, and none of them is
+  cosmetic: two make frozen acceptance lines unpassable (Z-30 scans the file that holds the
+  secret; Z-10 asks the headless build to satisfy REQ-06 and REQ-08 at once), one leaves the
+  only revoke control able to fail in silence (Z-31), one leaves the live credential in files any
+  local account reads (Z-01, measured 664 again), one keeps the rubric self-contradictory on the
+  exact behaviour v1 narrowed to defer (Z-21c), and one promises a per-minute row that the
+  systemd shape never writes (Z-29). Fail on evidence, not on volume.

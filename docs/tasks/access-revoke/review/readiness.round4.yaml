@@ -1,0 +1,198 @@
+reviewer: readiness
+round: 4
+target: plan
+verdict: stale
+
+md5:
+  dispatched:
+    docs/tasks/access-revoke/plan.md: 64759d91b82be45828af365c285def96
+    docs/tasks/access-revoke/contract.yaml: cac273022b53a16755ed6447ee4e1c12
+    docs/tasks/security-posture/plan.md: 35ab4037d38c3029a1c7890ec5cd2d99
+  checked_at: "2026-12-01 20:09:49 +0200 — all THREE MATCHED. Review started against this text."
+  rechecked_at: "2026-12-01 20:24:32 +0200"
+  actual_now:
+    docs/tasks/access-revoke/plan.md: 90e19d4cfafe11abb815d2eaa212ce24
+    docs/tasks/access-revoke/contract.yaml: 7dc2704db9fe5886d56c34e1f2c6d509
+    docs/tasks/security-posture/plan.md: 35ab4037d38c3029a1c7890ec5cd2d99
+  mtime:
+    docs/tasks/access-revoke/plan.md: "2026-12-01 20:13:13 +0200, 19315 bytes"
+    docs/tasks/access-revoke/contract.yaml: "rewritten after 20:09"
+  note: >
+    Both access documents are untracked (`git status` shows `?? docs/tasks/access-revoke/`),
+    so there is no commit to pin and no blob to diff against. The pinned hash was correct
+    when the dispatch was written; the two files were rewritten ~3.5 minutes after I
+    verified them and while this round ran. No finding in this file can be attributed to a
+    text that still exists, so this round stops at the gate instead of inventing a review.
+
+reason: >
+  A review of moving text is not a review. R2 recorded exactly this failure
+  ("the plan was rewritten twice while I reviewed"), round 3 never finished, and the same
+  pair of files moved again under this round. Judging the new bytes would produce findings
+  the orchestrator did not pin and the author may already have deleted, and a verdict on
+  them would be false evidence.
+
+closed: []
+open:
+  - R4-01
+
+findings:
+  - id: R4-01
+    severity: Blocker
+    where: >
+      docs/tasks/access-revoke/plan.md and docs/tasks/access-revoke/contract.yaml, both
+      rewritten at 2026-12-01 20:13 +0200, after the dispatch hashes were verified at
+      20:09:49.
+    problem: >
+      The frozen input is not frozen. plan.md went 64759d9 -> 90e19d4 and contract.yaml
+      went cac2730 -> 7dc2704 between the hash check and the code read, so every verdict
+      this round could reach would name a line number in a file that no longer holds that
+      line. The drift is not cosmetic: the two files disagree with themselves across the
+      edit. At the pinned hash §11a shipped "`tools/list` omits blocked tools" and
+      "`tunnel.log` ... redacted"; at 20:26 the same bullet is "- the dead-secret counter
+      and its Connection-page row" and `tunnel.log` is filed under "Not sinks". §6a gained
+      an ActivityEntry row shape; §9 was replaced whole (set -e, a `call()` helper, the new
+      URL curled, a state-dir leak scan). A round that graded either version would be
+      grading a document the other half of the panel never saw.
+    fix: >
+      Freeze before dispatch, once, and do not touch the files until the round returns.
+      Concretely: (1) the author's last edit lands and the file is closed; (2) the
+      orchestrator records the three md5s AFTER that edit; (3) round 5 is dispatched with
+      those hashes. If the author must edit during a round, the round is void and is
+      re-dispatched, never patched. A round that returns `stale` costs one dispatch; a
+      round that reviews unpinned bytes costs the panel's trust in every later round.
+
+carry:
+  note: >
+    Verified against the code on this box while the pinned text was still current. These
+    are facts about the repo, not findings about any plan version, so they survive the
+    rewrite. Each carries the probe that produced it. Re-judge them against the re-pinned
+    text in round 5 — do not close them because they are listed here.
+  items:
+    - id: C-01
+      topic: "wait_ready — the current function, and the exact lines that change"
+      code: >
+        crates/bionichat-core/src/tunnel.rs:358-385: `async fn wait_ready(&self, public_url:
+        &str)` builds a 5 s reqwest client, `let target = format!("{public_url}/mcp");`
+        (:363), `let probe = r#"{"jsonrpc":"2.0","id":0,"method":"ping"}"#;` (:364), and
+        loops `client.post(&target).header("content-type", "application/json").body(probe)
+        .send().await` (:368-373) until `READY_TIMEOUT` (60 s), then returns the last error.
+      change: >
+        Three edits, no others: :363 -> `format!("{}/healthz", public_url.trim_end_matches('/'))`;
+        delete :364 (`probe`); :368-373 -> `client.get(&target).send().await` with the
+        content-type header and the body removed. Success stays
+        `response.status().is_success()`. `parse_public_url` already trims a trailing `/`
+        (:395), so the trim is belt-and-braces, not a behaviour change.
+      risk_if_missed: >
+        `health` is a `get` route: a POST answers 405, `is_success()` is false, the loop
+        burns 60 s and `start()` calls `self.stop().await` (:301) — round-1 R-01 exactly.
+      still_open: >
+        The probe test's home is wrong in both versions of §8: it is listed as
+        `crates/bionichat-core/src/hub/tests/probe.rs`, but `wait_ready` is a private
+        method of `tunnel` (:358, no `pub`), so `crate::hub::tests::probe` cannot name it.
+        It must live in `tunnel.rs`'s own `#[cfg(test)] mod tests` (:398, `use super::*`),
+        or `wait_ready` becomes `pub(crate)` — which changes the API to satisfy a test.
+
+    - id: C-02
+      topic: "the async bridge — does Handle::current() exist there, is the runtime multi-thread, does TUNNEL.get().revoke() compile"
+      answer: "yes, yes, yes — and the plan still writes two things that do not compile."
+      evidence:
+        - "crates/bionichat/src/main.rs:50-57 — `let runtime = match tokio::runtime::Runtime::new()` ... then `runtime.block_on(async move {`."
+        - "tokio 1.54.1 (Cargo.lock:4973) src/runtime/runtime.rs:179-181 — `pub fn new() -> std::io::Result<Runtime> { Builder::new_multi_thread().enable_all().build() }` => multi-thread."
+        - "src/runtime/runtime.rs:376 — `block_on_inner` opens with `let _enter = self.enter();`, so the runtime context is live for the whole closure and `Handle::current()` is valid there."
+        - "src/runtime/handle.rs:197-201 — `pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output> where F: Future + Send + 'static`. src/runtime/handle.rs:10-13 — `#[derive(Debug, Clone)] pub struct Handle`."
+        - "probe /tmp/opencode/bridge/probe.rs, rustc exit 0, run printed `handle set: true` / `ok`: a `static ASYNC: OnceLock<Handle>` set from `Handle::current()` inside `block_on` before the `tokio::spawn`, then two sync `fn press_*()` calling `ASYNC.get().unwrap().spawn(async move { let Some(m) = TUNNEL.get() else { return }; let info = m.revoke().await; ... })` — compiled and ran, `TUNNEL.get()` yields `Option<&'static TunnelManager>` so `revoke(&self)` needs no clone."
+        - "probe /tmp/opencode/bridge/p.rs: `Handle::current()` OUTSIDE a runtime panics (`outside a runtime: true`); INSIDE `block_on` it returns `runtime_flavor() == MultiThread`."
+        - "probe /tmp/opencode/bridge/q.rs: `?` inside the spawned block is E0277 — \"the `?` operator can only be used in an async block that returns Result or Option\"."
+      defects:
+        - "The plan's `.unwrap()` on `ASYNC.get()` panics in the window if a press lands before `feed` has set it (the Connection page can be drawn before the tunnel manager exists). Use `if let Some(handle) = ASYNC.get()` and disable the two buttons while it is `None`."
+        - "§5 line 115 writes `TUNNEL.get().ok_or(\"no tunnel\")?.revoke().await`; copied into a `JoinHandle<()>` task that is E0277. Write `let Some(manager) = TUNNEL.get() else { return };`."
+        - "`hub.set_public_url(...)` in the snippet has no `hub` in scope in a press handler. The repo's own pattern is `if let Some(hub) = HUB.get() { let hub = hub.clone(); ... }` (settings/connection.rs:110-114), and `tx.request_poll()` needs `on_press_tx` (connection.rs:64), not `on_press`."
+        - "Placement must be pinned to inside `runtime.block_on` (`main.rs:57`, before the `tokio::spawn` at `:70`). 'before the task spawns' is the only thing that stops a builder putting it at the top of `feed`, which panics at launch."
+
+    - id: C-03
+      topic: "§8 file list — the session-title sink is in the wrong file"
+      code: >
+        The title is DERIVED and PERSISTED in the hub, not the window:
+        crates/bionichat-core/src/hub/sessions.rs:170-182 (`call_title`, first line of
+        `bash.command` / `read|write|edit.path`, clipped to 60 chars) is called from
+        hub/activity.rs:113 (`self.count_call(&sid, Self::call_title(...))`), stored at
+        sessions.rs:189 (`visit.title.get_or_insert(title)`) and written to `sessions.json`
+        by `self.save_sessions()` at sessions.rs:193.
+        `crates/bionichat/src/state.rs:516-526` only clips the stored title for display.
+      consequence: >
+        Both plan versions name "title helper used from `state.rs`". A builder who redacts
+        there cleans the pixels and leaves the secret in `sessions.json`.
+      fix: >
+        Point the sink at `hub/sessions.rs::call_title` (it has `&self`? no — it is an
+        associated fn, so pass the secret from the caller, or redact at `count_call` where
+        `&self` reaches `token()`), add `hub/sessions.rs` to §8 Changed, and keep
+        `state.rs` for the `Polled` fields only.
+
+    - id: C-04
+      topic: "§9 — every variable defined, every status exact"
+      at_pinned_hash: >
+        Partially runnable, and it missed two contract acceptance lines. `SECRET` and `BASE`
+        were defined and correct (`app.rs::state_dir` is `$HOME/.local/share/bionichat`,
+        app.rs:72-73, and main.rs:41 passes port 8787, so `BASE=http://127.0.0.1:8787` is
+        right). `TUNNEL=` was still a hardcoded hostname with a comment telling the reader
+        to substitute it, so the line was not runnable as written. `OLD=$(...)` was assigned
+        and never used — the post-rotation NEW URL was never curled, so contract acceptance
+        "old URL 404, new URL 200" had only the 404 half. The image-404 line and the whole
+        stop / bring-back cycle were `#` comments, so acceptance lines 37-38 had no command.
+        The LEAK check `test "$(grep -c "$SECRET" ... 2>/dev/null || echo 0)" = 0` prints
+        LEAK when the request log was never created (grep writes nothing, exit 2, `"" = 0`
+        fails) — a false alarm, never a false pass.
+      at_2026_12_01T20_26: >
+        The live block has since been replaced by a `set -e` script with a `call()` helper,
+        `$NEW`, a mode check and a state-dir leak scan — it closes most of this. That
+        replacement is exactly the drift in R4-01: it is not the text I was dispatched to
+        judge, and it has not been reviewed.
+      fix: "Re-judge against the re-pinned text; keep the contract's six live halves as commands, not comments."
+
+    - id: C-05
+      topic: "wrong-secret counter — field, increment sites, reset rule, row shape, test"
+      field: >
+        `wrong_secret: Mutex<WrongSecret>` on `Hub` (`Mutex<...>` matches the 22-lock face in
+        hub/mod.rs:95-130); the struct and its `Instant` fields live wherever the builder
+        puts them — §6a names publish.rs for the other new methods, so publish.rs is the
+        natural home, and it must be initialised in BOTH constructors (mod.rs:148-182 and
+        the `#[cfg(test)] with_timeout` at :184-214).
+      increments: >
+        Only one site exists in code today: `token_matches` returns false in
+        `post_mcp_guarded` (hub/http.rs:49-51). The bare `/mcp` route is wired to
+        `post(http::not_found)` (hub/mod.rs:356-362), and `not_found()` (http.rs:55-57)
+        takes no `State` and no headers, so it CANNOT increment anything: "touched in both
+        handlers" requires a new state-taking handler and a route change, neither of which
+        either plan version specifies. `not_found` must stay parameterless for the
+        tombstone path (http.rs:142-146), which must NOT count as a dead secret.
+      reset: >
+        "Once a minute" has no trigger. §6a lists `count` and `since` but no tick and no
+        call site, and both versions leave the reader to invent one. A request-driven check
+        loses the signal: 1000 guesses in 5 s and then silence writes no row at all.
+      row: >
+        Either version. At the pinned hash only the string was specified; the replacement
+        now gives `server:"hub"`, `tool:"link"`, `status:"error"`, `duration_ms:0`,
+        `result:Some("<N> requests with a dead secret since <HH:MM>")`, `arguments:None`.
+        `Hub::note` (activity.rs:100-126) fills `seq`/`time`/`chat` itself, so the shape is
+        buildable.
+      test: >
+        Still absent from both versions and from the contract: REQ-07 has no acceptance line
+        and no test file. Two wrong-secret posts must produce exactly one row containing
+        "2 requests with a dead secret", the correct secret must still answer 200, and the
+        row must be written without a tick when the burst is followed by 61 s of silence.
+
+    - id: C-06
+      topic: "§4 `Access::load(&state)?`"
+      code: "Both versions still write `let access = Access::load(&state)?;` (plan.md:98) while §2 specifies `load(dir) -> Access` that never fails (missing -> mint, corrupt -> mint). `?` on a non-Result does not type-check."
+      fix: "`let access = Access::load(&state);` — the contract's 'corrupt file mints fresh' forbids making it fallible."
+
+    - id: C-07
+      topic: "two processes, first run — the mint race (round-1 R-17, still open)"
+      code: >
+        `prepare` is called by both shells (crates/bionichat/src/main.rs:41 and
+        crates/bionichat-core/src/main.rs:26). `write_atomic_private` uses
+        `path.with_extension("tmp")` = `access.tmp` for both processes: each removes the
+        other's in-flight temp (`remove if present`, §2 step 1), and `create_new(true)`
+        guards the temp, never the target. Two mints => the loser serves a secret the file
+        does not hold, and every URL it printed dies at the next launch.
+      fix: "When the file is absent, create the TARGET with `create_new(true)`; on AlreadyExists re-read and use that secret. An existing file is only ever replaced by rotate."

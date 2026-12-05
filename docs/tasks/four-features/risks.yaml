@@ -1,0 +1,140 @@
+# Risk ledger — docs/tasks/four-features/plan.md
+# Generated 2026-12-02 by the planner. One row per risk in plan §8.
+# severity: blocker | major | minor
+# likelihood: high | medium | low | certain
+
+task: four-features
+plan: docs/tasks/four-features/plan.md
+head: 043bcf4
+status: draft
+round: 0
+gate_baseline:
+  file_size: fail          # crates/bionichat/src/state.rs 602 lines, limit 600 (measured)
+  clippy: pass             # -p bionichat-core and -p bionichat, --all-targets -D warnings
+  tests_core: pass         # 140 passed
+  tests_app: pass          # ergonomics, 1 passed, 24 scenes
+  blocked_by: [R7]
+
+risks:
+  - id: R1
+    title: Rename rewrites oauth.json and corrupts the live ChatGPT grants on the Windows install
+    severity: blocker
+    likelihood: low
+    owner: builder
+    area: [crates/bionichat-core/src/oauth/store.rs, crates/bionichat-core/src/oauth.rs]
+    check: >-
+      core test: two clients (one named with a quote, a backslash, an accent, 64 chars), rename,
+      drop and re-attach the vault, assert every access token still verifies and the file parses.
+      Plus a hash-count/family-id equality check across the rename.
+    unverified: >-
+      The real 3-grant oauth.json lives on the Windows box, which this plan does not touch, so the
+      before/after file comparison is specified but not run.
+
+  - id: R2
+    title: sessions.json / activity.jsonl schema change breaks a running install
+    severity: major
+    likelihood: medium
+    owner: builder
+    area: [crates/bionichat-core/src/hub/sessions.rs, crates/bionichat-core/src/hub/activity.rs]
+    check: >-
+      every new field is #[serde(default)] Option<String>; a test loads a copy of this box's real
+      sessions.json (4 rows) and activity.jsonl and asserts they parse with the new types.
+
+  - id: R3
+    title: JSON escaping on Windows — quotes/backslashes in a client name, or C:\Program Files\... in a command
+    severity: major
+    likelihood: high
+    owner: builder
+    area: [crates/bionichat-core/src/registry.rs, crates/bionichat-core/src/oauth/store.rs]
+    check: >-
+      round-trip tests through registry::save/load and Vault::save/attach, then json.load on the
+      written file; assert backslashes and quotes survive and an args array is never split on spaces.
+
+  - id: R4
+    title: Clippy -D warnings plus workspace too_many_lines=100 on the add form and the consent page
+    severity: major
+    likelihood: medium
+    owner: builder
+    area: [crates/bionichat/src/settings/servers.rs, crates/bionichat-core/src/oauth/consent.rs]
+    check: cargo clippy --workspace --all-targets -- -D warnings
+
+  - id: R5
+    title: Always-prefixed tool names break a connected model's tool names
+    severity: major
+    likelihood: medium
+    owner: builder
+    area: [crates/bionichat-core/src/hub/tools.rs, crates/bionichat-core/src/hub/mod.rs]
+    check: >-
+      rewritten tools_list test; a call by the bare name and by the prefixed name both succeed in
+      one hub; the briefing and the unknown-tool message name the prefixed tool.
+
+  - id: R6
+    title: A read-scope token can no longer call core_read (scope gate fails closed to 403)
+    severity: major
+    likelihood: high
+    owner: builder
+    area: [crates/bionichat-core/src/hub/tools.rs]
+    check: >-
+      new oauth test — mcp:call:read token calls core_read = 200; the same token calls core_bash =
+      403 with mcp:call:write.
+
+  - id: R7
+    title: The file-size gate is already red before any feature work
+    severity: blocker
+    likelihood: certain
+    owner: builder
+    area: [crates/bionichat/src/state.rs]
+    evidence: "bash scripts/check-file-size.sh -> crates/bionichat/src/state.rs: 602 lines, limit 600"
+    check: bash scripts/check-file-size.sh exits 0 at step 0.2, before Phase 1.
+
+  - id: R8
+    title: The ergonomics gate cannot see the new controls — no scene seeds grants or a link
+    severity: minor
+    likelihood: medium
+    owner: builder
+    area: [crates/bionichat/src/state/scenes.rs, crates/bionichat/tests/ergonomics.rs]
+    check: >-
+      settings-connection seeds 2 grants (one 40-char name); settings-connection-off has no link;
+      settings-oauth-off has the confirm open; scene_text_failures requires "Copy", "Rename".
+
+  - id: R9
+    title: A disabled Copy is only observable as opacity 0.5 — the tree dump has no disabled key
+    severity: minor
+    likelihood: medium
+    owner: builder
+    area: [crates/bionichat/tests/ergonomics.rs]
+    check: >-
+      assert opacity < 1.0 on the Copy node in settings-connection-off and == 1.0 in
+      settings-connection.
+
+  - id: R10
+    title: Palette drift on a Rune rev bump silently restyles the consent page
+    severity: minor
+    likelihood: medium
+    owner: builder
+    area: [crates/bionichat-core/src/oauth/consent.rs, crates/bionichat/tests/consent.rs]
+    check: >-
+      parity test compares each palette constant against theme::theme(dark).authored("v2-...")
+      through rune::color::srgb_encode.
+
+  - id: R11
+    title: REQ-5's false premise (the hub opens) gets shipped in the security dialog copy
+    severity: major
+    likelihood: medium
+    owner: reviewer
+    area: [crates/bionichat/src/settings/connection.rs]
+    evidence: >-
+      hub/tests/access.rs:84-95 asserts /mcp is 404 on a published hub; post_mcp_bare 404s whenever
+      a public URL exists (hub/http.rs:95-98).
+    check: >-
+      the dialog text is quoted in plan §6.1 and must contain "404" and "/s/<secret>/mcp", never
+      "anyone with the link".
+
+  - id: R12
+    title: The owner's Windows build tree goes stale against the new schema
+    severity: minor
+    likelihood: low
+    owner: owner
+    area: ["C:\\Users\\youssefvdel\\Projects\\bionichat-oauth-test"]
+    check: >-
+      not run by this plan; the schema is additive so an older build reading the new file still loads.

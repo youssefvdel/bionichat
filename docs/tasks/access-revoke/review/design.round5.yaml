@@ -1,0 +1,493 @@
+reviewer: design
+round: 5
+scope: >
+  docs/tasks/access-revoke contract.yaml + plan.md, docs/tasks/security-posture/plan.md
+  (OPEN-1, P1.2, P1.5). Judged against round2/round3 findings, which were raised on older
+  text (§6a and the REQ-09 cut landed mid-round-4). Sources re-probed this session.
+md5:
+  expected:
+    plan: 90e19d4cfafe11abb815d2eaa212ce24
+    contract: 7dc2704db9fe5886d56c34e1f2c6d509
+    security_posture: 35ab4037d38c3029a1c7890ec5cd2d99
+  observed:            # 2026-12-01T18:13:44Z
+    plan: 90e19d4cfafe11abb815d2eaa212ce24
+    contract: 7dc2704db9fe5886d56c34e1f2c6d509
+    security_posture: 35ab4037d38c3029a1c7890ec5cd2d99
+verdict: fail
+closed: [D2-01, D2-02, D3-01, D3-03, D3-04]
+open: [D3-02, D-03, D-04, D2-03, D2-05, D2-06, D3-05, D3-06,
+       D5-01, D5-02, D5-03, D5-04, D5-05, D5-06, D5-07, D5-08, D5-09, D5-10, D5-11]
+
+closures:
+  D2-01: >
+    plan.md:56 "Write `Decision::Deny`" with :62-63 explaining "the Servers page labels `Deny`
+    as 'Block'", and the residual is now written at :65-70: "with the three denied, the remaining
+    allowed defaults ... So a leaked link still reads `~/.ssh/id_*`, `~/.env` and the state dir
+    ... OPEN-1 raises the number of steps to a shell; it does not remove the path." No variant is
+    invented and no bound is overclaimed. Three new, narrower defects exist — D5-02, D5-03, D5-07.
+  D2-02: >
+    plan.md:178-189 gives the field (`Mutex<WrongSecret>`), the reset rule, and a row built from
+    the existing `ActivityEntry` shape; :183-184 counts the bare `/mcp` route; :192-196 states the
+    current-link blind spot; §7:208 renders the row; contract:37 gives the test. §12:297-303 now
+    says the honest thing: "the counter in §6a sees only *wrong* secrets, so an attacker holding
+    the current link is invisible in it." The contradiction is gone. Buildability residue: D5-05,
+    D5-06.
+  D3-01: >
+    plan.md:145-150 lists four sink rows and none of them is an activity result; :156-157 says
+    "`activity.jsonl` and `~/.cache/bionichat/jobs/*.log` — **out of v1**"; :173 "The
+    `bash`-prints-the-secret case has no test here because v1 does not redact tool output."
+    Contract:25, §6 and §11a:285-287 now say one thing.
+  D3-03: >
+    plan.md:208 is the "Dead-secret attempts" row, so contract R3:56 ("Counter row + a
+    'Dead-secret attempts' row in the UI") names a control that v1 builds. The disclosure *text*
+    that row is said to carry is still missing — D5-01.
+  D3-04: >
+    REQ-09 is gone from the contract (last id is REQ-08, contract:28); §11a no longer lists
+    "`tools/list` omits blocked tools"; §12:305-308 defers it to security-posture P1.5, which
+    specifies the full change (filter after `routes.insert`, rewrite the briefing, `listChanged`,
+    the test). A dangling reference remains — D5-08.
+
+findings:
+  - id: D3-02
+    severity: Major
+    where: >
+      docs/tasks/access-revoke/plan.md §5:114-122 (esp. :115-118) and the same call in the wiring
+      table §4:105; against contract.yaml REQ-05:23; source `crates/bionichat-core/src/tunnel.rs`:
+      47-54 (`TunnelInfo::failed` → status "error", public_url None), 182-219 (`revoke` returns
+      `failed` on a non-zero exit), 218 (`off` only on success); `vendor/opentunnel/src/client.rs`:
+      186-194 (`remove` returns Err before `storage.remove` when the DELETE fails)
+    problem: >
+      Unchanged since round 3 and still the one requirement the design contradicts. REQ-05:23:
+      "If the provider DELETE fails, the card keeps the tunnel state and says the stop failed — it
+      never shows 'off' while the identity that can re-register the hostname is still on disk."
+      §5:116: "`hub.set_public_url(info.public_url.clone())` (clears it when status is `off`)".
+      The call is unconditional and `TunnelInfo::failed` also carries `public_url: None`, so a
+      failed DELETE clears the hub's URL precisely when the identity survives on disk — the
+      forbidden state. `client.rs:186-194` proves the failure path keeps the identity: the API
+      error returns before `storage.remove(profile)` runs (`storage.rs:165-173` deletes the whole
+      profile dir), so the next `ensure()` (`client.rs:142-145`) re-registers the same hostname.
+      §5:118 then says "The card shows 'Link off'", which is the false state made user-visible.
+      The second half of REQ-05 — "verifies the identity file is gone before it clears" — is still
+      inferred from exit 0 and never written as a check, and the identity path is never named.
+    fix: >
+      Gate the clear on the post-condition, in both places (§4:105 and §5:116):
+      `let info = TUNNEL.get().ok_or("no tunnel")?.revoke().await;`
+      `if info.status == "off" { hub.set_public_url(None); hub.clear_images(); }`
+      `else { keep the current public_url; surface info.error in the Tunnel row }`.
+      Say what the identity is: `$XDG_DATA_HOME/opentunnel/<profile>/tunnel.json`, and that exit 0
+      is proof it is gone *because* `Client::remove` (`vendor/opentunnel/src/client.rs:186-194`)
+      returns Err before `Storage::remove` (`storage.rs:165-173`) when the DELETE fails — so
+      "verified" means "exit 0 and, for the test, `!dir.exists()`". Add the §7 Tunnel row state
+      "`error` + the message", and one acceptance id: "tunnel test: a helper whose `--revoke`
+      exits non-zero leaves `public_url` Some and the card reads `error`, never `off`".
+
+  - id: D5-09
+    severity: Major
+    where: >
+      docs/tasks/access-revoke/plan.md §5:124-131 (the "measured 2026-12-01" table) against
+      §10:263-265 ("**Open experiments** ... 1. **Hostname after `--revoke`.** ... Until then
+      REQ-05 keeps the narrow claim.")
+    problem: >
+      One of the two is false. §5 presents the throwaway-profile probe as run, with a result table
+      (200 before; "connection failed" at +10/+20/+30 s; "the same provider edge IP") and a
+      conclusion. §10 opens with "record the result; do not claim before", and lists the identical
+      probe — same `--port 18787`, same `--profile probe`, same dig+curl — as still to do, closing
+      with "Until then REQ-05 keeps the narrow claim". A reviewer cannot tell whether the claim is
+      measured or predicted, and §5's whole narrowing ("Not 'stops resolving'") rests on that
+      measurement.
+    fix: >
+      Mark §10 item 1 done and fold its numbers into §5 (timestamp of the run, the three failed
+      probes, the DNS observation), or delete the §5 table and leave the claim as an open
+      prediction. Keep items 2 and 3 open. A measured claim and an open experiment cannot share a
+      plan entry.
+
+  - id: D-03
+    severity: Major
+    where: >
+      docs/tasks/access-revoke/plan.md §7:206 ("`TUNNEL.get().info()` in the poll — never a cached
+      bool, so a crashed helper reads `off` on the next tick"); source
+      `crates/bionichat-core/src/tunnel.rs`: 123-178 (`info` = clone of `Mutex<TunnelInfo>`,
+      written only by `start`/`stop`/`revoke`), 173-178 (`take_child` reaps only inside `stop`);
+      `crates/bionichat/src/main.rs:71` (the only reference in the app)
+    problem: >
+      The row's state source is right and the sentence attached to it is false, unchanged since
+      round 3. `rg 'try_wait|has_exited' crates/bionichat-core/src/tunnel.rs crates/bionichat/src`
+      → no match. Nothing observes the child exiting after "ready", so a helper that dies
+      (provider drop, suspend/resume, OOM) leaves `status: "ready"` and `public_url: Some(...)`
+      forever. The one row whose job is "am I exposed?" still lies, and the plan now asserts it
+      cannot.
+    fix: >
+      Add `pub fn probe(&self) -> TunnelInfo` to `TunnelManager`: lock `child`, `try_wait()`; on
+      `Ok(Some(_))` set `TunnelInfo::off()`, on `Err` set `failed`, return `info()`; call it at the
+      top of the poll. Until that ships, delete "so a crashed helper reads `off` on the next tick"
+      from §7:206. Add: "core test: spawn a helper, kill it, `probe()` returns `off` within one
+      tick and the row reads `Tunnel off`".
+
+  - id: D-04
+    severity: Major
+    where: docs/tasks/security-posture/plan.md §1:28 ("Blast radius = the machine") and OPEN-1:65-77; docs/tasks/access-revoke/plan.md §12:297-308
+    problem: >
+      Round 2 asked for one sentence that bounds a leak. OPEN-1 now states its own residual
+      honestly (:65-70), but neither document states the bound as a bound, and the access plan's
+      residual-risk section — the one a reader of this change will open — never mentions OPEN-1 at
+      all. §1:28 still reads "Blast radius = the machine" with no "after OPEN-1 + P1.2" variant, so
+      a reader of either document alone cannot price a leak.
+    fix: >
+      One sentence in each place, the same words: "With OPEN-1 taken and P1.2 shipped, a leaked
+      link cannot exec, write or edit and cannot read the credential files; it can still read the
+      rest of the disk. Without them it is a remote shell as Youssef." Then §1:28 becomes
+      "Blast radius today = the machine; after OPEN-1 + P1.2 = the filesystem."
+
+  - id: D5-01
+    severity: Major
+    where: >
+      docs/tasks/access-revoke/plan.md §11a:285 ("**Not in v1, stated in the report and on the
+      Connection page's 'Dead-secret attempts' row:**") and the three bullets :286-289; against
+      §7:208 (the row's actual content)
+    problem: >
+      The cut promises a disclosure channel that the UI spec does not build. §7:208 is
+      "`none` or `N since 20:14` from the §6a counter — the one live signal the page can show" —
+      a number, with no sentence about what the counter cannot see. And three of the four excluded
+      items ("per-device secrets, approvals, `read` deny-list, poisoning hardening") cannot be
+      disclosed on a wrong-secret row at all; only the current-link blind spot belongs there. So
+      the sentence that makes the cut honest ("stated ... on the Connection page's row") is false
+      for three items and unbuilt for the fourth.
+    fix: >
+      Split the disclosure. §7:208 gains one fixed line on the row: "Counts only wrong links. A
+      stolen working link looks exactly like you." §11a changes to: "Not in v1, stated in the
+      report: tool-output redaction, current-link detection, per-device secrets, approvals, the
+      `read` deny-list, poisoned-lock hardening — of these, the current-link limit is also stated
+      on the 'Dead-secret attempts' row." Amend R3:56's "Stated plainly" clause to point at that
+      row.
+
+  - id: D5-04
+    severity: Major
+    where: >
+      docs/tasks/access-revoke/plan.md §7:205 ("Copy (copies `/s/<secret>/mcp`)"); against
+      contract.yaml R1:50 ("Copy hands over the working URL") and acceptance:39 ("live: curl the
+      copied URL → 200"); §9:249 builds `$TUNNEL/s/$SECRET/mcp` by hand instead
+    problem: >
+      A path is not a URL. A connector needs `https://<host>/s/<secret>/mcp`, and the acceptance
+      bullet curls what the button produced — a bare path has no host to curl and cannot be pasted
+      anywhere. The row also does not say what Copy does when the tunnel is off (`public_url` is
+      `None`, so the host is unknown): as written it would copy a hostless path, or the previous
+      run's host. R1's mitigation — the one step that keeps existing clients working through
+      arming — rests on this button being right.
+    fix: >
+      §7:205 becomes: "Copy copies `https://<public_url>/s/<secret>/mcp`; disabled with the text
+      'no public link' when `public_url` is `None` and the row says the local URL
+      `http://127.0.0.1:<port>/s/<secret>/mcp` is for this machine only." Add the acceptance id
+      "live: the string on the clipboard curls to 200", not "the URL I built by hand".
+
+  - id: D5-05
+    severity: Major
+    where: >
+      docs/tasks/access-revoke/plan.md §6a:177-190 (`struct WrongSecret { count: u32, since:
+      Instant }`, "once a minute", row text "since <HH:MM>"), §7:208 ("`N since 20:14`"),
+      contract.yaml acceptance:37; §4:94-106 and §8:217-230 (no owner, no task)
+    problem: >
+      Three buildability gaps survive the rewrite. (a) **No driver.** "Once a minute, if `count >
+      0`" names no tick: §4's wiring table adds no task, §8 adds no file, and the only timer in the
+      app is the window poll (`crates/bionichat/src/state.rs`), which does not exist in a headless
+      `core` run — so the contract's "one `hub/link` row per minute" has no producer and no seam a
+      test can call. (b) **`Instant` cannot print `<HH:MM>`.** Monotonic time has no wall-clock
+      rendering; §6a:178-179 defines `since: Instant` and :187 puts "<HH:MM>" in the row text.
+      (c) **§7 and §6a disagree about what the number means.** §6a resets the count after every
+      write, so the total is one minute wide; §7:208 renders "N since 20:14", which reads as
+      cumulative from the last New link — and a rotate burst (every stale client retrying) shows
+      for one minute, then "none", training the reader to ignore the signal.
+    fix: >
+      Name the owner and the seam: `Hub::flush_wrong_secret(&self)` called from the app poll tick
+      (and from nothing else), with the "once a minute" check inside it. Store
+      `since: chrono::DateTime<Local>` (or a preformatted `"20:14"` string) so the row text is
+      renderable. Then pick one meaning and write it in both places — recommended: keep a
+      `window_start` for the row (`"N rejected requests in the minute to HH:MM"`) and a
+      `total_since_link: u64` reset only by `rotate_secret`, with §7:208 rendering
+      "N total, M in the last minute". Test: seed 3 wrong POSTs, call `flush_wrong_secret()` once
+      → exactly one row reading 3; call it again with no traffic → no second row; make the store
+      fail → count survives (see D5-06).
+
+  - id: D5-06
+    severity: Major
+    where: >
+      docs/tasks/access-revoke/plan.md §6a:188-189 ("Reset only after that row is written; if the
+      write fails the count is kept") and :184-187 ("built from the existing shape ... with no
+      schema change"); §8:217-224 (changed-file list); source
+      `crates/bionichat-core/src/hub/activity.rs`:100-126 (`note` returns `()`), 130-153
+      (`append_activity` logs to stderr and returns `()`, and returns early when no store is
+      attached), 116-119 (in-memory push happens regardless of the file write)
+    problem: >
+      The contract's "does not reset when the write fails" cannot be built through the API the
+      plan points at. `note()` and `append_activity()` return nothing, so the flush has no success
+      signal; worse, a failure still pushes the row into the in-memory feed and the sink, so the
+      screen shows a row that is not on disk. With no store attached, `append_activity` returns
+      early (`:136-138`) and every flush would look like a failure — the counter would then never
+      reset and the row would repeat forever with a growing count. And `hub/activity.rs` is not in
+      §8's changed list, so the required signature change has no home in the file plan.
+    fix: >
+      Make the write outcome observable: `fn append_activity(&self, entry: &ActivityEntry) ->
+      Result<(), String>` and `note(...) -> Result<(), String>` (callers that do not care drop it
+      with `let _ =`), and treat "no store attached" as `Ok(())`, not as a failure. Add
+      `hub/activity.rs` to §8. Restate §6a:188-189 as "the count is cleared only on `Ok(())` from
+      the append; on `Err` the count is kept and the error is logged", and give the test a store
+      that cannot be opened.
+
+  - id: D5-10
+    severity: Major
+    where: >
+      docs/tasks/access-revoke/plan.md §6:150 ("session title derivation | `redact_secret(text,
+      hub.token())` | title helper called from `state.rs`"); §8:217-224 (no `hub/sessions.rs`);
+      source `crates/bionichat-core/src/hub/sessions.rs`:170-182 (`call_title` derives it from
+      tool arguments), 184-190 (`count_call` stores it on `ChatSession.title`), 297-303
+      (`save_sessions` writes `sessions.json`); `crates/bionichat/src/state.rs`:516-525
+      (`session_title` only clips a stored title for display)
+    problem: >
+      The seam is named wrong, and following it leaves the sink open. `ChatSession.title` is
+      derived in core by `Hub::call_title` (called from `note()`, `activity.rs:113`) and persisted
+      to `sessions.json` by `save_sessions`; the app's `state.rs:516 session_title` reads a stored
+      title and clips it to 16 characters — redacting there hides the value on screen while the
+      plaintext stays in the session row, in `sessions.json`, and in the polled state the window
+      renders from. `hub/sessions.rs` is also missing from §8, so the file that must change is not
+      in the plan. Contract:25 and §6's test 2 ("a visit whose title would contain the secret is
+      stored with the value replaced") cannot be satisfied by the specified edit.
+    fix: >
+      Redact at derivation, not display: in `call_title` (`hub/sessions.rs:170-182`) pass the
+      candidate through `redact_secret(text, hub.token())` before `Some(text.chars().take(60))`,
+      so memory, `sessions.json` and the window all see the redacted value; make `redact_secret`
+      `pub(super)` in `hub` so `sessions.rs` can call it. Add `hub/sessions.rs` to §8. State in §6
+      that `state.rs:516` is display-only and needs no rule. Test: drive one `tools/call` whose
+      argument carries the secret, then assert no occurrence in the in-memory session title, in
+      `sessions.json`, and in the rendered row.
+
+  - id: D5-03
+    severity: Major
+    where: >
+      docs/tasks/security-posture/plan.md OPEN-1:56 ("until P1.1 ships"), :77 ("Recommendation:
+      take it **with** P1.2, not before"), and the P1 order :86-90 (1 approval prompt, 2 credential
+      deny-list)
+    problem: >
+      The recommendation cannot be taken as written. OPEN-1 is justified as an interim control
+      "until P1.1 ships"; P1.2 is numbered **after** P1.1 in the same roadmap. "Take it with P1.2,
+      not before" therefore means "take it after the approval prompt has landed" — the exact event
+      that removes OPEN-1's reason to exist. Read literally, the plan never takes the control it
+      argues for; a builder following the roadmap ships P1.1 and drops OPEN-1 with nothing in
+      between. The kill criterion (:144-145) then reads as if it had been executed when it was only
+      described.
+    fix: >
+      Reorder or reword. Either move the credential deny-list to P1.1 and the approval prompt to
+      P1.2 (deny-list first is the smaller change and the one OPEN-1 needs), or keep the order and
+      write: "Take it in the same change as P1.2. If the approval prompt (P1.1) lands first, OPEN-1
+      is moot — drop it and say so; do not carry a deny for a control that no longer needs it."
+      Name which of the two it is; the current sentence reads both ways.
+
+  - id: D2-03
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §2:64 (`load(dir) -> Access` ... "never fail") vs §4:98 (`let access = Access::load(&state)?;`); `hub/publish.rs`:105-110 (`set_public_url` takes any `Option<String>`)
+    problem: >
+      Two halves of round 2 remain and the rewrite still contradicts itself: the `?` is applied to
+      an `Access` that §2 says is infallible, so the wiring line does not compile as written, and
+      it reintroduces the fatal-start behaviour §2 removed. The setter veto is still absent —
+      `set_public_url(Some(_))` on an unarmed hub creates exactly the fail-open state REQ-01:15 is
+      written against ("refused outright once a public URL exists (fail closed, not fail open)").
+    fix: >
+      §4:98 becomes `let access = Access::load(&state);` and §2 gains one line: "if the state dir
+      is unwritable the app runs with an in-memory secret and the Link row says it will not survive
+      a restart." Move the guarantee into the setter: `set_public_url(Some(url))` keeps the URL
+      unset and logs when `token()` is `None`.
+
+  - id: D2-05
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §6:141-143 (`redact_path` = "/s/<seg>/ and token=<v>") and :167-171 (the two tests)
+    problem: >
+      Narrowed but open: both sinks are redacted with `redact_path` only, a shape match. The
+      literal rule (`redact_secret`, :142) is used for titles alone. A body or Referer that carries
+      the URL escaped (`\/s\/<hex>\/`) does not match `/s/<seg>/` and keeps the secret — the exact
+      case round 3 named. The per-sink and `tunnel.log` questions are now answered in the text
+      (:145-155), so only the escaping gap remains.
+    fix: >
+      Apply `redact_secret(text, live_secret)` to every sink as well as `redact_path`, which makes
+      encoding irrelevant for a hex secret (the hex bytes are never percent- or JSON-escaped);
+      keep `redact_path` as the shape belt for when no secret is armed. Add one assertion to test 1
+      with the escaped form `https:\/\/host\/s\/<secret>\/mcp`.
+
+  - id: D2-06
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §4:100 ("add `.route("/healthz", get(http::health))`"); `hub/mod.rs`:345-367 (every route sits under the `capture` layer at :364)
+    problem: >
+      Unchanged: `/healthz` is added inside `router()`, i.e. inside `capture`, so every probe is
+      written to `requests.jsonl` with its headers — `wait_ready` polls every 2 s for up to 60 s
+      (`tunnel.rs:23,358-371`), up to ~30 rows per tunnel start, in the file §9:254 greps for the
+      secret. Nothing in §4 says a probe is not a secret attempt, so a builder may also route it
+      through the counter.
+    fix: >
+      Add the early return in `log_http` (`request_log.rs:49`) for `path == "/healthz"` and one
+      line to §4: "`/healthz` is a health probe, not a secret attempt: it is not logged and does not
+      move the wrong-secret counter." Add the acceptance "core test: a `/healthz` request writes no
+      `requests.jsonl` row".
+
+  - id: D3-05
+    severity: Minor
+    where: contract.yaml acceptance:31-41 (rotate-only image bullet) and :39 (live stop check has no image step); plan.md §5:114-122 (`clear_images` on Stop), §9:256
+    problem: >
+      REQ-05 clears images on **Stop** as well as on rotate, and only the rotate path has a test
+      (`clear_images`' definition closed in round 3, the Stop-path proof did not). Stop is the only
+      path where `clear_images` runs outside `rotate_secret`, so it is the only place a caller can
+      forget it.
+    fix: >
+      Add: "core test: stop clears images — an image token minted before Stop answers 404 and the
+      ring is empty", and add the image step to the live stop line at §9:257-258.
+
+  - id: D3-06
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §3:80-92 (the `token_matches` guard calls `self.public_url()`, i.e. `token` → `public_url`); `publish.rs`:105-118, 123-205
+    problem: >
+      The lock graph is acyclic today but still unwritten, and the plan's own guard adds the third
+      edge. Round 3 asked for one line; §3:82 still claims only that `clear_images` cannot deadlock
+      against a publish. The next handler that takes `public_url` and then `token` deadlocks the
+      request path, which is also the path a leaked link hits.
+    fix: >
+      Add to §3: "Lock order, never reversed: `token` → `images` → `public_url`.
+      `rotate_secret` drops the `token` guard before `clear_images()`; `set_public_url` and
+      `published_image` never take a second lock." Then read `let public = self.public_url().is_none();`
+      **before** locking `token` in `token_matches`, which removes the edge instead of documenting it.
+
+  - id: D5-02
+    severity: Minor
+    where: docs/tasks/security-posture/plan.md OPEN-1:65-67 ("the remaining allowed defaults are `read`, `glob`, `grep` with **no path bound**"); source `tools/core/src/main.rs`:36-40, `tools/fs/src/lib.rs`:204-243
+    problem: >
+      The residual claim is true and the inventory is wrong. The built-in server advertises
+      `read`, `write`, `edit` (`Fs::tools()`), `bash` and `skill` — there is no `glob` and no
+      `grep` anywhere in the tree (`rg '"glob"|"grep"' tools crates` → no match). Denying
+      `core__bash/write/edit` therefore leaves `read` **and `skill`**, and the claim is stronger
+      than written: `Fs::resolve` (`lib.rs:47-49`) passes absolute paths through untouched, so
+      `read` is not bounded by the fs root either — `read /home/youssefvdel/.ssh/id_ed25519` works
+      because no stored policy forbids it (measured: `registry.json` policies are only
+      `core__bash/edit/write`).
+    fix: >
+      ":65-67 → "the remaining allowed defaults are `read` (absolute paths bypass the fs root,
+      `tools/fs/src/lib.rs:47-49`) and `skill` (read-only playbooks), with no path bound". Keep the
+      `~/.ssh` sentence as it stands — it is correct.
+
+  - id: D5-07
+    severity: Minor
+    where: >
+      docs/tasks/security-posture/plan.md P1.2:89-90 ("**Credential deny-list** for `read`:
+      `~/.ssh`, `~/.env`, `~/.config/opencode`, the state dir"), which OPEN-1:77 depends on
+    problem: >
+      The pairing is right in direction and under-specified where it matters: the deny-list must be
+      matched against the **resolved** path, after `Fs::resolve` and canonicalization, or it is a
+      string filter. `resolve` returns absolute paths unchanged (`tools/fs/src/lib.rs:47-49`), so
+      `/home/youssefvdel/./.ssh/id_ed25519`, a symlink, or a relative path that resolves into the
+      same directory all reach the file. Since OPEN-1's recommendation now rests entirely on P1.2,
+      the bound is only as good as this one sentence.
+    fix: >
+      P1.2 becomes: "after `Fs::resolve`, canonicalize; deny when the real path is under `~/.ssh`,
+      `~/.env`, `~/.config/opencode` or the state dir; a path that fails to canonicalize is denied,
+      and the deny covers `read`'s offset/limit path the same way." Name `tools/fs/src/lib.rs:41-59`
+      as the seam.
+
+  - id: D5-08
+    severity: Minor
+    where: docs/tasks/security-posture/plan.md P1.5:103 ("Dropped from the access change (contract REQ-09)")
+    problem: >
+      REQ-09 no longer exists. The contract's last requirement is REQ-08 (contract:28) after the
+      round-4 cut, so this traceability pointer leads nowhere and the P1.5 rationale cannot be
+      checked against the contract it cites.
+    fix: >
+      Cite what exists: "Dropped from the access change (`access-revoke` plan §11a's not-in-v1
+      list and §12's last paragraph)".
+
+  - id: D5-11
+    severity: Minor
+    where: >
+      contract.yaml non_goals:12 ("Approvals: the policy prompt is a separate plan (P1.5 of
+      security-posture).")
+    problem: >
+      Wrong cross-reference, in the frozen contract. The approval prompt is P1.1
+      (security-posture plan:86-88 "### P1 — next  1. **Approval prompt**"); P1.5 is
+      "advertised tools must match the policy" (:101-114). A reader following the pointer lands on
+      the wrong item and concludes approvals were already scoped.
+    fix: >
+      ":12 → "Approvals: the policy prompt is a separate plan (P1.1 of `security-posture`)."
+
+answers:
+  scope_consistency: >
+    Not yet consistent, in one direction each.
+    §11a excludes what a requirement demands: it lists "detection of an intruder holding the
+    *current* link" as not-in-v1 (:288) and that is fine, but §5:114-118 excludes the failure half
+    of REQ-05:23 ("the card keeps the tunnel state and says the stop failed — it never shows 'off'
+    while the identity ... is still on disk") by clearing the URL on any return — D3-02. Nothing in
+    §6, §6a, §7 or §12 promises tool-output redaction, current-link detection or per-device secrets,
+    so the D3-01 contradiction is gone.
+    The plan also promises what §11a excludes: §11a:285 says the excluded items are "stated ... on
+    the Connection page's 'Dead-secret attempts' row", and §7:208's row is a bare number with no
+    disclosure — D5-01. Quietly, §6a:198-199's `resolve_session` note is misattributed (the counter
+    never reaches a session), which belongs under the current-link bullet, not the counter.
+  counter_6a: >
+    Half buildable. Row shape: yes — `ActivityEntry` (`hub/activity.rs:31-43`) has exactly
+    `server`/`tool`/`status`/`duration_ms`/`result`/`arguments`, so `hub`/`link`/`error`/0/Some/None
+    needs no schema change, and `note()` (`:100-126`) can write it with `started: Instant::now()`
+    for `duration_ms: 0`. Reset rule: stated, and the blind spot is honest and now matches §12
+    ("it cannot detect an attacker who holds the current link", :192-196). Poll field: named
+    (`Polled.wrong_secret: Option<String>`, §7:208). Test: named (contract:37). What is missing is
+    the driver (no owner for "once a minute", no seam a test can call), a clock that can render
+    `<HH:MM>` (`since: Instant` cannot), a meaning that agrees with §7's "N since 20:14", and a way
+    to learn that the append failed — `note()`/`append_activity` return `()` and swallow the error
+    — D5-05, D5-06. The blind-spot statement itself is honest; keep it.
+  stop_postcondition: >
+    Achievable, and the plan does not ask for it. `Client::remove`
+    (`vendor/opentunnel/src/client.rs:186-194`) returns Err **before** `Storage::remove`
+    (`storage.rs:165-173`, which deletes the whole `$XDG_DATA_HOME/opentunnel/<profile>/` dir) when
+    the DELETE fails, and the helper maps that to a non-zero exit (`tools/tunnel/src/main.rs`;
+    `--revoke` bails through `context`). So exit 0 ⇔ identity gone, and the identity is one
+    directory, testable with `Path::exists()`. `TunnelManager::revoke` (`tunnel.rs:182-219`) turns a
+    non-zero exit into `TunnelInfo::failed` with `public_url: None`, so the plan's unconditional
+    `set_public_url(info.public_url.clone())` clears the URL on the failure path and the card reads
+    "Link off" while the identity can re-register the hostname — the REQ-05:23 forbidden state, in
+    two places (§4:105, §5:116). The failure path is therefore not truthful. Fix in D3-02: gate on
+    `status == "off"`, keep the URL and show `info.error` otherwise, and name the identity
+    directory so "verifies the identity file is gone" is a check, not an inference.
+  ui_rows: >
+    One row is false and one is unusable. False: §7:206 "never a cached bool, so a crashed helper
+    reads `off` on the next tick" — nothing reaps or polls the child (`tunnel.rs:123-178`), so a
+    dead helper keeps `status: "ready"` and a public URL forever (D-03). Unusable: §7:205 Copy
+    gives `/s/<secret>/mcp`, a path, while R1:50 and acceptance:39 require the copied **URL** to
+    curl (D5-04). Also: the Tunnel row has no state for `error` (only on/off), so a failed stop
+    has nowhere to say why (folded into D3-02); the Link row's "never the length" is contradicted
+    by a fixed bullet count, which is cosmetic. The restart-truth lines (:211-213) are true —
+    `ensure()` reuses the stored identity, `revoke` deletes it, so closing without Stop returns on
+    the same host and Stop returns on a new one.
+  open_1: >
+    The claim is true and understated: with `core__bash/write/edit` denied, `read` still returns
+    `~/.ssh/id_*`, `~/.env` and the state dir, and because `Fs::resolve` passes absolute paths
+    through (`tools/fs/src/lib.rs:47-49`) with no path policy, it reads any file the user can. The
+    inventory in the same sentence is wrong (`glob`/`grep` do not exist; `skill` remains) — D5-02.
+    The pairing with P1.2 is right in kind and wrong in order: P1.2 is item **2** of P1, after the
+    approval prompt (item 1), and P1.1's landing is OPEN-1's own expiry condition, so "take it with
+    P1.2, not before" means "take it after the reason for it is gone" — D5-03. And the deny-list it
+    depends on must match the resolved, canonical path or it is a string filter — D5-07. The
+    residual statement itself (:65-70) is now honest and should not be softened.
+
+evidence:
+  - cmd: "md5sum docs/tasks/access-revoke/plan.md docs/tasks/access-revoke/contract.yaml docs/tasks/security-posture/plan.md"
+    result: "90e19d4cfafe11abb815d2eaa212ce24 / 7dc2704db9fe5886d56c34e1f2c6d509 / 35ab4037d38c3029a1c7890ec5cd2d99 — matches the dispatch, exit 0"
+  - cmd: "rg -n 'try_wait|has_exited' crates/bionichat-core/src/tunnel.rs crates/bionichat/src"
+    result: "no match — nothing observes the helper exiting, so §7:206 is false"
+  - cmd: "sed -n '47,54p;182,219p' crates/bionichat-core/src/tunnel.rs"
+    result: "failed() -> status \"error\", public_url None; revoke() returns failed() on non-zero exit, off() only on success"
+  - cmd: "sed -n '186,194p' vendor/opentunnel/src/client.rs; sed -n '165,173p' vendor/opentunnel/src/storage.rs"
+    result: "remove(): API error returns Err before storage.remove; storage.remove = remove_dir_all($XDG_DATA_HOME/opentunnel/<profile>) — exit 0 proves the identity is gone"
+  - cmd: "rg -n '\"glob\"|\"grep\"' tools crates/bionichat-core/src; sed -n '204,243p' tools/fs/src/lib.rs; sed -n '36,40p' tools/core/src/main.rs"
+    result: "no glob/grep tool exists; Fs::tools() = read, write, edit; core advertises those + bash + skill — OPEN-1's inventory is wrong, its ~/.ssh claim is right"
+  - cmd: "sed -n '41,59p' tools/fs/src/lib.rs"
+    result: "resolve(): absolute paths returned unchanged; only relative paths are bounded by the base — read is unbounded"
+  - cmd: "python3 -c \"import json,os;print(json.load(open(os.path.expanduser('~/.local/share/bionichat/registry.json')))['policies'])\""
+    result: "{'core__bash': 'allow', 'core__edit': 'allow', 'core__write': 'allow'} — core__read has no entry, so policy::decision returns Allow"
+  - cmd: "sed -n '100,153p' crates/bionichat-core/src/hub/activity.rs"
+    result: "note() -> (), append_activity() -> (), failure only eprintln!, early return when no store attached — §6a's 'reset only after that row is written' has no signal to read"
+  - cmd: "sed -n '170,190p;297,303p' crates/bionichat-core/src/hub/sessions.rs; sed -n '516,525p' crates/bionichat/src/state.rs"
+    result: "title derived in core (call_title from tool args), stored on ChatSession via count_call, persisted by save_sessions; state.rs:516 only clips it for display — §6:150 names the wrong seam"
+  - cmd: "rg -n 'id: REQ-' docs/tasks/access-revoke/contract.yaml | tail -3; rg -n 'REQ-09' docs/tasks/access-revoke/contract.yaml"
+    result: "last id REQ-08; no REQ-09 in the contract — security-posture:103 cites a deleted requirement"
+  - cmd: "rg -n 'healthz|log_http' docs/tasks/access-revoke/plan.md; sed -n '345,367p' crates/bionichat-core/src/hub/mod.rs"
+    result: "plan adds the route at :100 with no log exclusion; every route sits inside the capture layer at mod.rs:364"

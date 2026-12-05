@@ -1,0 +1,626 @@
+task: tool-preview
+round: 5
+verdict: pass
+converged: true
+summary: >-
+  Round 5 is clean: no open blocker and no open major. F-23 and F-24 are closed
+  on measured evidence. (1) The store sweep relabelled exactly one record:
+  seq 54 `edit` on `/etc/hostname` is now `status: "error"` with its result and
+  every other field byte-identical to `/tmp/opencode/pre-sweep-202837/`; the
+  file is still 60 valid, unique rows. A full sweep of the 56 `ok` rows finds no
+  non-bash row whose result proves a failure, and every `ok` bash row exited 0
+  (the two job-inspection rows have no code yet and are snapshots of a running
+  job). A fresh window started after the sweep draws `Edit /etc/hostname Failed`
+  as an error card (`/tmp/opencode/j5-real-timeline.png`). (2) F-24 is fixed at
+  both ends: a real MCP probe answering `{content: [], isError: true}` over the
+  HTTP edge is stored `{"status":"error","result":null}` and the `false` control
+  `{"status":"ok","result":null}` — the hub's clock is no longer the stored
+  result — and the new `empty-error` scene draws one 994×49.5 card, a 14×14
+  arrow and `The tool reported an error with no message.` in #f17471 with **0**
+  `server time` elements; `failed-edit` still draws the tool's own words. Every
+  gate exits 0 (69 core tests, 18 unit + 17 scenes, clippy, rustfmt on the seven
+  touched files, file size). One new minor is opened (F-25): the fallback line
+  says "the tool reported an error" for a policy deny or a dashboard timeout,
+  where the tool was never called. Five minors are open (F-05, F-09, F-13,
+  F-22, F-25); none blocks. Note on measure 3: a real `bash` call never reaches
+  the empty-content path — the bash tool always returns a JSON report as its
+  content, so `true` and `false` store a report, not `None`, and `false` is
+  `ok` with an `exit 1` tag (the reference's own design, F-14). The
+  empty-content path was therefore proved over the real HTTP edge with a probe
+  that answers with no content, which is the only shape that reaches it.
+
+closed:
+  [F-01, F-02, F-03, F-04, F-06, F-07, F-08, F-10, F-11, F-12, F-14, F-15,
+   F-16, F-17, F-18, F-19, F-20, F-21, F-23, F-24]
+opened_this_round: [F-25]
+open: [F-05, F-09, F-13, F-22, F-25]
+
+checks:
+  - cmd: cargo test -p bionichat-core
+    exit: 0
+    result: >-
+      69 passed, 0 failed. Includes
+      `hub::tests::results::an_error_answer_with_no_content_records_no_text`,
+      which asserts the wire is stamped, `isError` is true, the record is
+      `status: "error"` and `result: None`.
+  - cmd: cargo test -p bionichat
+    exit: 0
+    result: >-
+      18 unit tests pass and `every_scene_meets_the_bar` passes; the scene list
+      in ergonomics.rs has 17 entries (was 16), `empty-error` among them.
+  - cmd: cargo clippy --workspace --all-targets -- -D warnings
+    exit: 0
+    result: clean.
+  - cmd: >-
+      rustfmt --edition 2024 --check crates/bionichat-core/src/hub/tools.rs
+      crates/bionichat-core/src/hub/tests/results.rs crates/bionichat/src/state.rs
+      crates/bionichat/src/state/tests.rs crates/bionichat/src/state/scenes.rs
+      crates/bionichat/src/session_view/error.rs crates/bionichat/tests/ergonomics.rs
+    exit: 0
+    result: clean on all seven touched files.
+  - cmd: ./scripts/check-file-size.sh
+    exit: 0
+    result: "every .rs under crates/ and tools/ is 600 lines or fewer."
+  - cmd: >-
+      HOME=/tmp/opencode/judge5home ./target/debug/bionichat-core --port 18902
+      --root /tmp/opencode/judge5ws, then real tools/call over POST /mcp:
+      bash {"command":"true"}, bash {"command":"false"},
+      bash {"command":"echo hi; exit 3"}
+    exit: 0
+    result: >-
+      All three store the tool's JSON report plus the stamp, `status: "ok"`:
+      seq 1 `exit_code: 0`, seq 2 `exit_code: 1`, seq 3 `exit_code: 3` with
+      `stdout: "hi\n"`. None is `None` and none is the stamp alone. The failing
+      command is stated as `exit 1` / `exit 3` in the row's danger tag, not as a
+      success card (F-14's accepted shape). See notes on measure 3.
+  - cmd: >-
+      same hub: probe `empty_error` ({content:[], isError:true}) and
+      `empty_ok` ({content:[], isError:false})
+    exit: 0
+    result: >-
+      Activity seq 10 `{"tool":"empty_error","status":"error","result":null}`
+      and seq 11 `{"tool":"empty_ok","status":"ok","result":null}`. The wire
+      values still carry the stamp block, as the hub test asserts; the history
+      keeps `None`. This is the empty-content path end to end, over HTTP.
+  - cmd: >-
+      same hub: write {"path":"/proc/x/y","content":"nope"} and
+      edit {"path":".../untouched.txt","oldString":"a","newString":"a"}
+    exit: 0
+    result: >-
+      Both answer `isError: true` on the wire and are stored seq 8/9
+      `status: "error"` with the tool's own text; the round-3 `ok` shape cannot
+      be produced by this path.
+  - cmd: "same hub: probe `denied` (policy deny)"
+    exit: 0
+    result: >-
+      RPC error -32001 "denied by policy"; activity seq 12
+      `{"tool":"denied","status":"denied","result":null}`. This is the record
+      behind F-25.
+  - cmd: >-
+      diff <(jq -c '[.seq,.status]' /tmp/opencode/pre-sweep-202837/activity.jsonl)
+      <(jq -c '[.seq,.status]' ~/.local/share/bionichat/activity.jsonl)
+    exit: 1
+    result: >-
+      Exactly one line differs: seq 54 changed `ok` -> `error`. The same diff on
+      every field except `.result` shows the same single row, status only; the
+      `.result` diffs are empty. 60 lines, 60 unique seq, every line valid JSON.
+      Backup timestamp 20:28:37, store 20:28:39.
+  - cmd: >-
+      jq -r 'select(.status=="ok" and .tool!="bash")|[.seq,.tool,.result]|@tsv'
+      ~/.local/share/bionichat/activity.jsonl |
+      grep -iE 'cannot|fail|error|identical|no such|refus|denied|invalid|not found|timed out'
+    exit: 1
+    result: >-
+      No output: not one `ok` non-bash row's result is an error sentence. Every
+      remaining non-bash `ok` row reads a success (`wrote N bytes`,
+      `replaced 1 occurrence`, a read header, or the skills list/read text). No
+      `ok` row stores a stamp-only result.
+  - cmd: >-
+      jq -r 'select(.tool=="bash")|[.seq,.status,.result]|@tsv' activity.jsonl,
+      exit codes extracted per row
+    exit: 0
+    result: >-
+      23 bash `ok` rows, every one `exit_code: 0`; seq 42/43 are the background
+      job's start and a `running` snapshot (no code yet, not failures), seq 44
+      is `done` with exit 0. The four `error`/`denied` rows are seq 48 (cannot
+      spawn sh), 49/50 (permission denied) and 54 (identical strings).
+  - cmd: DISPLAY= ./target/debug/bionichat --tree /tmp/opencode/j5-empty-error.json --scene empty-error --size 1280x720
+    exit: 0
+    result: >-
+      one `error-card` 994×49.5, one 14×14 `arrow`, `message` `The tool reported
+      an error with no message.` in `#f17471ff`, 0 consoles, 0 `server time`
+      elements, 0 warnings.
+  - cmd: DISPLAY= ./target/debug/bionichat --tree /tmp/opencode/j5-failed-edit.json --scene failed-edit --size 1280x720
+    exit: 0
+    result: >-
+      one 994×49.5 `error-card`, one 14×14 arrow, `message` `oldString and
+      newString are identical — nothing to do` in `#f17471ff`, title `Edit`,
+      `Failed`, 0 consoles, 0 `server time`.
+  - cmd: DISPLAY= ./target/debug/bionichat --tree ... --scene failed --size 1280x720
+    exit: 0
+    result: "one error card, `bash timed out — process killed`, 0 consoles."
+  - cmd: DISPLAY= ./target/debug/bionichat --tree ... --scene open --size 1280x720
+    exit: 0
+    result: >-
+      tool rows 994×28 (tool-1/3/4/5), file-2 994×32 under a 32 pt head, console
+      994×105.5, diff rows 24 pt with 2×24 bars, 0 error cards, 0 warnings.
+      Diff ink #96e3a6 / #f17471; fills #198b431a / #f1484f1a; added/removed
+      counts #6bd586 / #f17471; tool-3 `Read` has no body; tool-4 is
+      `Loaded` muted + `browser` text + `skill` muted; call-5 is `Status::Ok`
+      with tag `exit 1` #f17471.
+  - cmd: DISPLAY= ./target/debug/bionichat --tree ... --scene write --size 1280x720
+    exit: 0
+    result: >-
+      file-9 `Created` #c4ffc0, 994×32, three 24 pt added rows with #96e3a6 bars;
+      file-2 `+3` #6bd586 / `-2` #f17471 with 2×24 bars and #198b431a /
+      #f1484f1a fills.
+  - cmd: DISPLAY= ./target/debug/bionichat --tree ... --scene nochange --size 1280x720
+    exit: 0
+    result: 'tool-9 is `Edit`, role group, 994×28, no path text — the bare row.'
+  - cmd: DISPLAY= ./target/debug/bionichat --tree ... --scene live|idle --size 1280x720
+    exit: 0
+    result: '0 error cards; no false failure on a scene with no failed record.'
+  - cmd: >-
+      real window (pid 594896, started 20:38:23, after the 20:28 sweep), Click the
+      `client/claude` session, import -window root
+    exit: 0
+    result: >-
+      `/tmp/opencode/j5-real-timeline.png`: `Edit /etc/hostname Failed >` is drawn
+      as the error card at y 289 (warning mark, `Failed` tag, arrow) — seq 54 no
+      longer reads as a bare `Edit`. `Write /mnt/user-data/... Failed` and
+      `Write /home/claude/... Failed` are error cards (seq 49/50); the one
+      `Created /home/youssefvdel/bionichat_test.txt` is seq 56, a write of 65
+      bytes that succeeded before seq 57 removed the file — true as history.
+
+coverage:
+  - requirement: "SPEC-1 trigger row (28 pt, muted title, mono command, 16/24 arrow, gaps)"
+    plan: session_view/tool.rs trigger()
+    check: j5-open/j5-nochange geometry, 0 warnings
+    result: pass
+  - requirement: "SPEC-2 console (radius 6, ≤240, two sections, one 0.5 rule, named region)"
+    plan: tool.rs console()
+    check: j5-open console 994×105.5; no stamp in any console text
+    result: pass
+  - requirement: "SPEC-3 file card (32 pt, radius 8, 24 pt diff rows, 2 pt bar)"
+    plan: session_view/file.rs card()
+    check: j5-write/j5-open file cards 994×32; bars 2×24; diff rows 24
+    result: pass
+  - requirement: "SPEC-3 diff colours (word / counts / bar / fill / separator tokens)"
+    plan: file.rs change(), diff_line(), diff_rows()
+    check: >-
+      #c4ffc0 Created, #6bd586 counts-add, #f17471 counts-del, #96e3a6 add bar,
+      #198b431a add fill, #f1484f1a del fill; separator still source-named only
+    result: pass
+  - requirement: "SPEC-4 Read has no body"
+    plan: state.rs Body::None
+    check: j5-open tool-3 title + name + args, no body; next row 8 pt below
+    result: pass
+  - requirement: "SPEC-5 test, clippy, rustfmt, file size"
+    plan: none (acceptance only)
+    check: five commands above, all exit 0
+    result: pass
+  - requirement: "SPEC-6 real window vs the reference story, side by side"
+    plan: none (acceptance only)
+    check: real window exists, but no reference story rendered or checked in
+    result: fail
+  - requirement: "REF a shell's output and exit code reach the row"
+    plan: hub/tools.rs stored_result(); state.rs shell_output()
+    check: real 10,206-byte report reused from round 4; shell_output strip proven by unit tests; j5-open exit tag
+    result: pass
+  - requirement: "REF a failed call is the error card and nothing else"
+    plan: tool.rs tool(), error.rs card()
+    check: "j5-failed/j5-failed-edit/j5-empty-error: 1 card, 0 console, 0 region"
+    result: pass
+  - requirement: "REF an errored call's text is shown for every tool"
+    plan: state.rs Call.error; error.rs cleaned()
+    check: failed-edit card shows the tool's words with no shell behind it
+    result: pass
+  - requirement: "REF a tool that reports isError is drawn as a failure"
+    plan: hub/tools.rs route_call; state.rs from_entry
+    check: real write/edit isError -> status error; j5-real shows 49/50/54 as cards
+    result: pass
+  - requirement: "STATUS a policy deny is not a success"
+    plan: hub/tools.rs gate; state.rs from_entry
+    check: real deny -> status "denied" -> Failed; wording of its open card is F-25
+    result: pass
+  - requirement: "STATUS a dashboard timeout is not a success"
+    plan: gate(); from_entry()
+    check: round-4 real 60 s timeout -> status "timeout" -> Failed; unchanged this round
+    result: pass
+  - requirement: "STATUS an isError with empty content is not a success"
+    plan: route_call(); from_entry()
+    check: real HTTP probe seq 10 -> error; empty_ok seq 11 -> ok
+    result: pass
+  - requirement: "TEXT an empty-content error shows the tool's reason, not the hub's clock"
+    plan: state.rs unstamped/from_entry; error.rs NO_MESSAGE
+    check: >-
+      real probe stores None; state test rejects a stamp-only body; j5-empty-error
+      draws the fallback and 0 `server time`
+    result: pass
+  - requirement: "STATUS a result with no text"
+    plan: route_call(); from_entry()
+    check: real empty_ok -> {"status":"ok","result":null}; correct for a success
+    result: pass
+  - requirement: "TRUTH the stored history agrees with its own results"
+    plan: orchestrator sweep (data)
+    check: >-
+      backup diff = only seq 54 ok->error; 0 remaining ok rows whose result proves
+      failure; fresh window draws the card
+    result: pass
+  - requirement: "TRUTH a failure card names the reporter it has"
+    plan: error.rs NO_MESSAGE
+    check: deny/timeout records have no tool text, yet open to "The tool reported an error…"
+    result: fail
+  - requirement: "REGRESSIONS (delete dialog, history cards, empty state, hidden sessions, grouping)"
+    plan: session_view.rs untouched
+    check: 17-scene ergonomics gate passes; j5 trees render with 0 warnings
+    result: pass
+
+findings:
+  - id: F-01
+    status: closed
+    severity: major
+    where: crates/bionichat/src/state.rs:95-104, 306-315
+    ref: "tools/mod.rs:120, 136-143 (default_open)"
+    proof: >-
+      Unchanged: `apply` opens a new id only for `name == "bash" && status ==
+      Running`; the hub writes no running record. j5-idle/j5-live draw no call
+      open by themselves.
+
+  - id: F-02
+    status: closed
+    severity: major
+    where: crates/bionichat/src/session_view/tool.rs:44-48
+    ref: "tools/mod.rs:227, files.rs:209-219"
+    proof: >-
+      Body::File returns the card before a trigger exists: j5-open has 0 `Edit`
+      triggers; file-2 is the 994×32 card and the path appears once.
+
+  - id: F-03
+    status: closed
+    severity: major
+    where: crates/bionichat-core/src/hub/tools.rs:45-64, 521-531
+    ref: "tools/console.rs:22, 169-171"
+    proof: >-
+      Closed by F-17: the hub stores the whole report up to 256 KiB; the
+      round-4 10,206-byte report parsed as one object. This round's tree
+      console shows the command's output, not a cut object.
+
+  - id: F-04
+    status: closed
+    severity: minor
+    where: crates/bionichat/src/session_view/tool.rs (removed with `failure()`)
+    ref: "tools/console.rs:59-70"
+    proof: >-
+      Superseded: every failed call is the error card, whose tag is `Failed` by
+      definition; the muted/danger split has no caller.
+
+  - id: F-05
+    status: open
+    severity: minor
+    where: docs/tasks/tool-preview/build-spec.md:56
+    ref: "tools/lists.rs:231-246, 253-278"
+    evidence: >-
+      Still open, and the file proves it was not touched: build-spec.md mtime is
+      20:01 this round's edits were not to it. Line 56 still reads "Trigger row
+      with the skill name as subtitle; no body". The code half is measured and
+      right: `Loaded` muted, `browser` text, `skill` muted, 994×28 one row.
+    fix: >-
+      Replace the §Skill line with the loaded row the code draws. One paragraph.
+
+  - id: F-06
+    status: closed
+    severity: minor
+    where: crates/bionichat/src/session_view/tool.rs:40-44
+    ref: "tools/mod.rs:214-219; activity/rules.rs:85-91"
+    proof: >-
+      The reference keeps a console only for a stopped shell with `Command
+      cancelled`; this hub has no cancel path, so the branch had no input.
+
+  - id: F-07
+    status: closed
+    severity: minor
+    where: crates/bionichat/src/session_view/tool.rs console()
+    ref: "tools/console.rs:135-149"
+    proof: "Unchanged: one focusable region labelled `Tool output`; j5-open 993×104.5 inside 105.5."
+
+  - id: F-08
+    status: closed
+    severity: minor
+    where: crates/bionichat/src/session_view/tool.rs:95-105
+    ref: "tools/mod.rs:433-440"
+    proof: "j5-open arg-0/arg-1; 0 warnings in all eight trees."
+
+  - id: F-09
+    status: open
+    severity: minor
+    where: docs/tasks/tool-preview/build-spec.md:89-90
+    ref: "apps/desktop/src/stories/timeline/tool_open.rs"
+    evidence: >-
+      Still open: the real window is now honest (F-23 closed), but there is still
+      no reference story rendered and no side-by-side picture. Acceptance 6 is
+      unmet as written.
+    fix: >-
+      Fetch the story, render its open-tool step, and put the two pictures side
+      by side with the command that made each — or strike acceptance 6 by name
+      and say the port was measured only against the source.
+
+  - id: F-10
+    status: closed
+    severity: nit
+    where: crates/bionichat/src/session_view/tool.rs copy()
+    ref: "tools/console.rs:251"
+    proof: 'Copy buttons 4.0/4.5 pt below the section tops. Closed round 3.'
+
+  - id: F-11
+    status: closed
+    severity: nit
+    where: crates/bionichat/src/session_view/file.rs:131-137
+    ref: "tools/files.rs:315-320"
+    proof: "`head` row present at 994×32 with bg_base. Scroll offset still not measurable (see not_run)."
+
+  - id: F-12
+    status: closed
+    severity: minor
+    where: crates/bionichat/src/session_view/tool.rs:186-190
+    ref: "tools/files.rs:209-218"
+    proof: >-
+      j5-nochange: 0 elements carry `src/untouched.rs`; tool-9 is `Edit`, role
+      group, 994×28, no diff and no file card.
+
+  - id: F-13
+    status: open
+    severity: minor
+    where: docs/tasks/tool-preview/build-spec.md:43
+    ref: "tools/files.rs:373-376, 388-390"
+    evidence: >-
+      Still open: the Counts row gives one "14 px mono / lh 21" for both. The
+      code is measured: `+3`/`-2` IBM Plex Mono 14/21, `Created` Inter 13/19.5
+      weight 530 (#c4ffc0), all seen in j5-write.
+    fix: >-
+      Amend the Counts row: `+N -M` 14 px mono; `Created` / `Deleted` the UI
+      medium at 13 px on a 19.5 line. One row.
+
+  - id: F-14
+    status: closed
+    severity: major
+    where: crates/bionichat/src/session_view/tool.rs exit_tag()
+    ref: "tools/console.rs:30-37, 59-71"
+    proof: >-
+      `exit_tag` reads `Call.exit` and nothing else: j5-open call-5 is
+      `Status::Ok` with tag `exit 1` in #f17471. The real `bash false` probe
+      stores `exit_code: 1` the same way.
+
+  - id: F-15
+    status: closed
+    severity: minor
+    where: crates/bionichat/src/session_view/error.rs
+    ref: "tools/mod.rs:216-219, tools/error.rs:16-116"
+    proof: >-
+      One card owns the call: j5-failed/j5-failed-edit/j5-empty-error have 1
+      `error-card`, no trigger outside it, a 24 pt button in 28, a 14×14 arrow
+      with a 6 pt gap, and no console or region.
+
+  - id: F-16
+    status: closed
+    severity: minor
+    where: docs/tasks/tool-preview/build-spec.md:16
+    ref: "tools/console.rs:16-19"
+    proof: >-
+      Line 16 still marks the shimmer not ported and says the hub records
+      finished calls only; the code matches.
+
+  - id: F-17
+    status: closed
+    severity: blocker
+    where: crates/bionichat-core/src/hub/tools.rs:45-64, 518-531
+    ref: "tools/console.rs:22, 30-37 (the whole report; `metadata.exit`)"
+    proof: >-
+      Unchanged from round 4: a real 10,206-byte report is stored whole
+      (256 KiB ceiling), parses as one JSON object, `exit_code` 3, `stdout`
+      8,222 bytes.
+
+  - id: F-18
+    status: closed
+    severity: major
+    where: crates/bionichat/src/state.rs:151-159, 214-221; session_view/error.rs:30-114
+    ref: "tools/error.rs:25-26, 107-113"
+    proof: >-
+      `Call.error` is filled from the shell body or, for every other tool, from
+      `entry.result` through `unstamped`; j5-failed-edit draws the tool's own
+      words with 0 consoles. A deny still has no text — F-25 is the wording of
+      the fallback it now opens to.
+
+  - id: F-19
+    status: closed
+    severity: blocker
+    where: crates/bionichat-core/src/hub/tools.rs:514-531
+    ref: "tools/mod.rs:217 (`status == Error` -> the error card)"
+    proof: >-
+      Real HTTP probes this round: write `/proc/x/y` and an edit with equal
+      strings both answer `isError: true` and are stored `status: "error"` with
+      the text. j5-real draws both writes and the edit as error cards.
+
+  - id: F-20
+    status: closed
+    severity: major
+    where: crates/bionichat/src/session_view/file.rs:38-45, 161-193, 235-250
+    ref: "tools/files.rs:373-390; opencode-ui/src/palette.rs:551-586"
+    proof: >-
+      Re-measured this round: j5-write `Created` #c4ffc0, `+3` #6bd586, `-2`
+      #f17471, bars #96e3a6 at 2×24, fill #198b431a; j5-open #96e3a6/#f17471
+      ink and #198b431a/#f1484f1a fills. Separator accepted below.
+
+  - id: F-21
+    status: closed
+    severity: minor
+    where: docs/tasks/tool-preview/build-spec.md:16, 35
+    ref: "crates/bionichat/src/session_view/tool.rs exit_tag(); error.rs"
+    proof: >-
+      Both rows still match the code: `exit N` in danger on the trigger, every
+      other failure the error card's `Failed`; the shimmer is marked not ported.
+
+  - id: F-22
+    status: open
+    severity: minor
+    where: docs/tasks/tool-preview/build-spec.md:47
+    ref: "crates/bionichat/src/session_view/file.rs:248-249"
+    evidence: >-
+      Still open: the Diff-colours row says unchanged lines are `faint`. j5-open
+      draws every unchanged line and number #aeaeae (text_muted) because
+      text_faint is 3.93:1 on layer_01 and the gate wants 4.5:1. The deviation
+      is in `accepted:` but never in the spec.
+    fix: >-
+      Change the row to `unchanged text_muted` and add one clause that faint is
+      the reference's token but 3.93:1 here; or list the deviation in the mapping
+      table. One row.
+
+  - id: F-23
+    status: closed
+    severity: blocker
+    where: ~/.local/share/bionichat/activity.jsonl seq 54 (data)
+    proof: >-
+      The sweep changed exactly one row: seq 54 is now
+      `{"status":"error","result":"oldString and newString are identical —
+      nothing to do\n\n[server time …]","arguments":{...both
+      "youssef-server"...}}`, with `time`, `duration_ms` and `chat` untouched and
+      every other row byte-identical to the backup (`diff` on all fields except
+      `.result` shows only this row). Backups exist at
+      `/tmp/opencode/pre-sweep-202837/`. The full sweep found no other `ok` row
+      whose result proves failure. A window restarted at 20:38 (after the 20:28
+      sweep) draws `Edit /etc/hostname Failed` as the error card
+      (`/tmp/opencode/j5-real-timeline.png`).
+
+  - id: F-24
+    status: closed
+    severity: major
+    where: crates/bionichat-core/src/hub/tools.rs:431-451, 521-524; crates/bionichat/src/state.rs:211-218, 154-169; session_view/error.rs:27, 32-35
+    proof: >-
+      Producer: `answered = !result.content.is_empty()` is read before the
+      stamp; the real HTTP probe for `{content: [], isError: true}` stores
+      `{"status":"error","result":null}` and the `isError: false` control stores
+      `{"status":"ok","result":null}` (seq 10/11); the hub test asserts the wire
+      stamp, the error status and `result: None`. Read side: `unstamped` drops a
+      stamp-only body and `from_entry` filters empty text, so a record written
+      before the fix cannot print the clock. View: j5-empty-error draws one
+      994×49.5 card, a 14×14 arrow and `The tool reported an error with no
+      message.` in #f17471 with 0 `server time` elements; j5-failed-edit still
+      draws the tool's own words.
+
+  - id: F-25
+    status: open
+    severity: minor
+    where: crates/bionichat/src/session_view/error.rs:24-27, 32-35
+    ref: "hub/tools.rs:412, 419-426 (refused() stores result: None); state.rs:154-159"
+    evidence: >-
+      The F-24 fallback is right for a tool that answered `isError` with no
+      content, but it is now the message for every failure with no text. A
+      policy deny and a dashboard timeout never call the tool: the hub refuses
+      before `route_call` reaches `mcp::call_tool` and notes `result: None`
+      (real probe seq 12 `{"tool":"denied","status":"denied","result":null}`).
+      `Call.error` is then `None`, and opening that card prints "The tool
+      reported an error with no message." — the tool did not report anything.
+      The status and the `Failed` tag are true; only the attribution is false.
+      The state test's own note ("the card draws its own fallback, not a lie")
+      is what the wording now contradicts.
+    fix: >-
+      Word the fallback for the call, not the tool ("The call failed with no
+      message."), or branch on the record status so a `denied` card says the
+      request was denied by policy and a `timeout` card says approval timed out.
+      One line plus one test; no new element.
+
+accepted:
+  - what: The scroll region's label is "Tool output"; the reference's key reads "Scroll view".
+    why: >-
+      Re-measured 993×104.5, focusable, no scrollbar. Our product's English, not
+      a measured property. Accepted from round 2.
+  - what: The tag's bare `failed` fallback has no equivalent in the reference.
+    why: It only covers a transport error whose result is not a report.
+  - what: Unchanged diff lines use text_muted (#aeaeae) instead of faint.
+    why: >-
+      Re-measured in j5-open: every unchanged line and number is #aeaeae. Faint
+      is 3.93:1 on layer_01 and the repo gate wants 4.5:1. Required deviation;
+      F-22 is the spec row that never said so.
+  - what: Read and Skill rows are role group, not button.
+    why: Both pass `Press::None` in the reference.
+  - what: 8 pt between calls and 2 pt under an open shell trigger are labelled judgements.
+    why: "`timeline::rhythm` is not in the download; idle rows are consistent with S = 8."
+  - what: The error card draws a 14 pt warning mark; the downloaded error.rs draws none.
+    why: >-
+      The reference file is self-contradictory (doc comment and `shut_width`
+      count a 16 pt mark, `words` starts at the title). Ours is 14 + 6.
+  - what: The hunk separator is surface_raised_hover #282828, not a literal mix_lab.
+    why: >-
+      The reference mixes #151515 5 % toward white = #191919; ours is layer_01
+      #242424 and the nearest surface token is #282828 (Δ1 per channel).
+      Source/computed, not measured; disclosed.
+  - what: A sheet that exits non-zero is recorded `ok` and drawn with an `exit N` danger tag.
+    why: >-
+      The reference draws the exit code on the trigger (F-14); F-23's sweep
+      query is therefore about non-bash results, and every real `ok` bash row
+      exits 0 anyway.
+  - what: The sweep's one-row repair is data, not a producer fix.
+    why: >-
+      The producer is proven by the real isError probes and the hub test; the
+      data row is proven by the diff against the backup and the re-rendered
+      window. The repair is not evidence for F-19.
+
+notes:
+  - >-
+    Measure 3 cannot be satisfied by `bash`, and should not be forced to be:
+    `tools/bash/src/lib.rs:263` always returns a `CallToolResult::success` whose
+    content is the JSON report, so `bash true` stores
+    `{"exit_code":0,"stdout":""}` and `bash false` stores
+    `{"exit_code":1,"stdout":""}` — neither is empty content, both are `ok`,
+    and the failing one is stated as `exit 1` in the row's danger tag. Marking a
+    non-zero exit `error` would delete the exit tag and give the error card an
+    empty reason, contradicting F-14 and the reference. The empty-content path
+    was proved over the real HTTP edge with a probe that answers with no
+    content: `error`/None and `ok`/None, exactly as required.
+  - >-
+    The real window was a fresh start (20:38:23), after the 20:28 sweep. The
+    hub loads `activity.jsonl` into memory at startup and the app's 400 ms poll
+    fingerprints entry count/first entry time/duration and visit counts, not
+    status, so a store repair made while a window is open would not repaint
+    until a restart. Normal operation never rewrites a record, so this is a
+    property of the repair, not a product defect; noted for the orchestrator.
+  - >-
+    The one `Created` card in the window is true as history: seq 56 wrote 65
+    bytes to `/home/youssefvdel/bionichat_test.txt` and seq 57 `cat && rm`
+    removed it afterwards. A history card is a record of the call, not of the
+    disk today.
+  - >-
+    `preview_of` still compares `text.len()` (bytes) with a character count, and
+    `tools/bash/src/lib.rs:43` still slices a byte index. Both are adjacent debt
+    the builder disclosed; neither is reachable in this round's probes.
+  - >-
+    Syntax highlighting inside the diff is still not ported (diff.rs:55-62), and
+    the reference's two-hunk story is still absent. Unchanged.
+  - >-
+    The 17-scene ergonomics gate asserts contrast, target size and the two text
+    cases (history/legacy-partial/empty-error), not tool geometry; the geometry
+    here is my own jq measurement on the tree dumps.
+
+not_run:
+  - reviewer: "bash empty-content as measure 3 words it"
+    reason: >-
+      A real bash call always returns a JSON report, so it never reaches the
+      empty-content path; the path was measured with a real
+      content-less MCP probe instead. See notes.
+  - reviewer: "scroll-offset proof for the sticky file row"
+    reason: the tree dump carries no scroll position and the headless render sits at offset 0
+  - reviewer: "console taller than 240 pt"
+    reason: no scene seeds an output over the cap; the judge does not edit code to add one
+  - reviewer: "hunk separator colour measured in a tree"
+    reason: no scene has two hunks; the colour is source/computed and accepted above
+  - reviewer: "reference story rendered and compared (acceptance 6)"
+    reason: F-09 remains open; the story fetches but rendering it needs the opencode-rune app
+  - reviewer: "a deny or timeout card drawn in a tree"
+    reason: >-
+      no scene seeds a gate refusal; F-25 is derived from the real deny record
+      (result: None), state.rs:154-159 and error.rs:32-35, not from a picture
+  - reviewer: "the stored 10,206-byte entry fed to Call::from_entry itself"
+    reason: >-
+      `from_entry` is private and the judge does not edit code; the entry was
+      parsed independently and the same function is exercised by the repo's
+      8.9 KiB test

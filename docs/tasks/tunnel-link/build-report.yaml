@@ -1,0 +1,53 @@
+agent: builder
+status: done
+summary: >-
+  The tunnel→link wiring was already present in the working tree when this round
+  started (a prior pass had added the hub getter, the tunnel spawn, the polled
+  link and the settings copy). This round verified every task against the code,
+  fixed the one deviation (an invented ./tunnel.log fallback in main.rs), and
+  proved all five acceptance checks with raw exit codes.
+files:
+  - path: crates/bionichat/src/main.rs
+    change: >-
+      The tunnel branch now resolves its log only through
+      bionichat_core::app::tunnel_log(). On error it prints one
+      "bionichat: tunnel: <error>" line and skips the tunnel, instead of
+      falling back to PathBuf::from("tunnel.log") in the cwd. Lines 61-80.
+commands:
+  - cmd: cargo check -p bionichat
+    exit: 0
+  - cmd: cargo check -p bionichat-core
+    exit: 0
+  - cmd: cargo test -p bionichat
+    exit: 0
+  - cmd: cargo test -p bionichat-core
+    exit: 0
+  - cmd: cargo clippy --workspace --all-targets -- -D warnings
+    exit: 0
+  - cmd: cargo build -p bionichat -p bionichat-tunnel
+    exit: 0
+  - cmd: ./target/debug/bionichat --tree /tmp/opencode/t-link.json --scene settings --size 1280x720
+    exit: 0
+  - cmd: jq '[.elements[]|select(.text=="Copy link")]|length' /tmp/opencode/t-link.json
+    exit: 0
+  - cmd: jq '[.elements[]|select(.text=="off")]|length' /tmp/opencode/t-link.json
+    exit: 0
+  - cmd: BIONICHAT_PUBLIC_URL=https://example.opentunnel.xyz/ ./target/debug/bionichat --tree /tmp/opencode/t-link-on.json --scene settings --size 1280x720
+    exit: 0
+  - cmd: jq '[.elements[]|select(.text=="Copy link")]|length' /tmp/opencode/t-link-on.json
+    exit: 0
+  - cmd: jq '[.elements[]|select(.text=="https://example.opentunnel.xyz")]|length' /tmp/opencode/t-link-on.json
+    exit: 0
+  - cmd: jq '[.elements[]|select(.text=="off")]|length' /tmp/opencode/t-link-on.json
+    exit: 0
+evidence:
+  - "TASK A: crates/bionichat-core/src/hub/publish.rs:113-118 has pub fn public_url(&self) -> Option<String>, same poison-tolerant lock and clone as set_public_url at 105-110."
+  - "TASK B: main.rs:61 guards on std::env::var_os(\"BIONICHAT_PUBLIC_URL\").is_none(); the task spawns TunnelManager::new(log).start(8787), sets hub.set_public_url on Some(url), prints one eprintln on failure, and parks on std::future::pending so the manager (and its child stdin pipe) outlives the call. No second tunnel is started when the env var is set."
+  - "TASK B log path: crates/bionichat-core/src/app.rs:26-28 pub fn tunnel_log() -> Result<PathBuf, String> returns state_dir()?.join(\"tunnel.log\"); main.rs now uses it exclusively."
+  - "TASK C: main.rs:89 reads hub.public_url(); the stamp at 90-106 includes it so a URL arriving after first paint repaints; the Polled struct (state.rs:272-279) carries link and State::apply sets self.link = link (state.rs:245). State::default keeps the BIONICHAT_PUBLIC_URL first-paint read (state.rs:316-319)."
+  - "TASK C deviation, deliberate: the link is a field of the existing Polled struct rather than a sixth positional argument to apply; same data flow, no churn."
+  - "TASK D: settings.rs:147-155 renders the Copy button only when s.link is Some, and copies format!(\"{}/mcp\", base.trim_end_matches('/')); the 'Anyone with this link...' caption at 158-162 is unchanged."
+  - "Acceptance 5 unset env: Copy link count = 0, 'off' count = 1."
+  - "Extra: with BIONICHAT_PUBLIC_URL=https://example.opentunnel.xyz/ the settings scene renders Copy link = 1, host = 1, 'off' = 0, and the trailing slash is trimmed by the copy handler."
+  - "Not exercised live: the real tunnel handshake. The orchestrator runs the app; a live probe would leave an external tunnel open. Helper presence is confirmed by target/debug/bionichat-tunnel (built, 121 MB)."
+reasons: []

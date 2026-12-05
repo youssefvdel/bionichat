@@ -4,7 +4,21 @@ Every user-visible change, newest first. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-05
+
+A patch bump for every change; a minor bump when the change is large or
+breaking (`0.1.x` → `0.2.0`). The version lives once, in
+`[workspace.package]` of `Cargo.toml`, and every crate inherits it.
+
+### Added
+
+- `system_info` describes the machine: OS and version, kernel, hostname, CPUs,
+  memory, uptime, and every drive with its size, free space and used percent.
+- The hub's `initialize` instructions open with that machine summary and carry
+  the project's `AGENTS.md`, capped at 12 KB.
+- Background jobs: `bash` with `background: true` returns a job id at once;
+  `{"job": id}` reports state, exit code, log path, size and the output tail;
+  `{"job": id, "kill": true}` cancels it. A long log is read with `read`.
 
 ### Changed
 
@@ -17,6 +31,9 @@ Every user-visible change, newest first. Format follows
 - Settings moved into `bionichat-core`, so a window and a headless run read the
   same file.
 - CI builds and tests Rust only (`check.yml`); the Tauri workflow is gone.
+- Every user-visible path is plain: the `\\?\` verbatim prefix from
+  `canonicalize()` is stripped in the projects list, the folder picker and each
+  session's project, and stored files are repaired on load.
 
 ### Added
 
@@ -24,6 +41,20 @@ Every user-visible change, newest first. Format follows
   measured, with the commands that reproduce them.
 - `crates/bionichat/tests/ergonomics.rs`: fails `cargo test` when a rendered
   target is under 24 × 24 pt or a text colour drops below its WCAG ratio.
+
+### Fixed
+
+- `bash` handed the tool server's own stdin (the MCP pipe) to the child. A
+  program that reads stdin never saw end-of-file: `git --version` took 15 s and
+  timed out. The child now gets a null stdin.
+- A call past its timeout is killed **and** reaped; the old message said
+  "process killed" while the process kept running.
+- Background jobs on Windows never ran: the wrapper used `{ }` and `$?`, which
+  `cmd.exe` does not have, and the exit file held the literal `$?`. The command
+  now lives in a script file and a wrapper records `%ERRORLEVEL%`.
+- Job ids could repeat within one millisecond, so two jobs shared a log.
+- Output truncation past 8 KB panicked on a multi-byte character (an Arabic
+  path or test name).
 
 ### Removed
 

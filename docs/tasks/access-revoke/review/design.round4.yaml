@@ -1,0 +1,43 @@
+reviewer: design
+round: 4
+verdict: stale
+scope: >
+  Access-revoke contract + plan and security-posture OPEN-1. No review was
+  produced: the frozen text changed during this round, so every finding would
+  point at line numbers that no longer exist.
+md5:
+  expected:
+    plan: 64759d91b82be45828af365c285def96
+    contract: cac273022b53a16755ed6447ee4e1c12
+    security_posture: 35ab4037d38c3029a1c7890ec5cd2d99
+  observed_first_check:   # 2026-12-01T18:09:48Z
+    plan: 64759d91b82be45828af365c285def96
+    contract: cac273022b53a16755ed6447ee4e1c12
+    security_posture: 35ab4037d38c3029a1c7890ec5cd2d99
+  observed_second_check:  # 2026-12-01T18:11:33Z
+    plan: e06c22fc2abb00d341c7270958f92b50
+    contract: 7dc2704db9fe5886d56c34e1f2c6d509
+    security_posture: 35ab4037d38c3029a1c7890ec5cd2d99
+  mtimes:
+    plan: "2026-12-01 20:10:42 +0200"
+    contract: "2026-12-01 20:10:42 +0200"
+    security_posture: "2026-12-01 20:09:06 +0200"
+closed: []
+open: []
+findings: []
+stale_detail: >
+  The first check passed and the review started. A later probe returned text that
+  did not match the file already read: §6a gained "one activity row built from the
+  existing shape (`hub/activity.rs:33-47`) with no schema change" and every section
+  from §6a down shifted ~5 lines, and `rg 'id: REQ'` no longer lists REQ-09. Re-running
+  md5sum shows plan.md and contract.yaml both changed at 20:10:42, i.e. after the
+  freeze check, while security-posture/plan.md is untouched. Two different contract
+  texts and two different plans were live inside one round, so no finding in this
+  round can be traced to a stable line.
+  Note for the panel: the edit landed on exactly two of the three items this round
+  was asked to judge (the wrong-secret row shape, and the REQ-09 removal), which
+  means the round-4 questions were partly answered by an in-flight edit rather than
+  by a reviewed artifact.
+action_needed: >
+  Freeze the three files, publish their md5s with the round, and re-dispatch round 4.
+  Nothing in this file may be read as a pass on any finding.

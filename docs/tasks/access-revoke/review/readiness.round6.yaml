@@ -1,0 +1,36 @@
+round: 6
+lens: implementation-readiness
+status: aborted
+reason: freeze check failed — security-posture/plan.md hash does not match the round-6 pin
+md5:
+  docs/tasks/access-revoke/plan.md:
+    expected: 6e6cd667530691def9c9b842be381084
+    actual: 6e6cd667530691def9c9b842be381084
+    match: true
+  docs/tasks/access-revoke/contract.yaml:
+    expected: 087a52513ce8e8f6b4120c8e6f5781dc
+    actual: 087a52513ce8e8f6b4120c8e6f5781dc
+    match: true
+  docs/tasks/security-posture/plan.md:
+    expected: 9c195c6a0742ec67cd77fe7fbbfc558f
+    actual: 513c8fc97421eb3fb495d5afb0372b0c
+    match: false
+    note: file is untracked (git status ?? ) — no committed baseline to diff against
+closed: []
+open:
+  - freeze-mismatch
+verdict: stale
+findings:
+  - id: freeze-mismatch
+    severity: Blocker
+    location: docs/tasks/security-posture/plan.md
+    detail: >-
+      md5sum returns 513c8fc97421eb3fb495d5afb0372b0c, not the pinned
+      9c195c6a0742ec67cd77fe7fbbfc558f. The judge was instructed to stop on any
+      mismatch, so no code verification was run this round: the readiness answers
+      against a file the pin does not name would grade a different document than
+      the one the panel saw.
+    fix: >-
+      Re-pin the hash for the current bytes of security-posture/plan.md (or revert
+      the file to the frozen bytes), commit it so a baseline exists, and re-dispatch
+      readiness round 6.

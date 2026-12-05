@@ -1,0 +1,299 @@
+agent: builder
+status: done
+summary: >-
+  Settings is now the two-pane screen the plan describes: a 220 pt rail of five
+  pages (Timeline, Appearance, Servers, Connection, About) beside a 720 pt page
+  column 28 pt away, both inside one scrolling surface. The rail holds 5 nav
+  rows in 2 groups (28 pt rows, 4 pt in a group, 16 pt between), and every page
+  is a `layer-01` card 20 pt in from each side with 8 pt corners, a half-pixel
+  `border-muted` ring, and rows at `py 20` / `gap 16` with the control at the
+  end — REQ-09's table, measured from the rendered tree. `bionichat-core::prefs`
+  is new: `Category` / `Placement` / `Activity` / `PRESETS` copied from the
+  reference's `detail.rs`, a `Prefs` with atomic `load`/`save`, and 16 tests
+  including load/save round-trip, missing file, corrupt file, wrong-shaped file,
+  and a preset rewriting every activity. `State` gained `prefs`, the settings
+  `page` and the registry view; the session view now hides a category set to
+  `hidden` outright (no row, no card, no console), opens a body only when its
+  category is placed separately with the flag on, and still opens every failed
+  call's card by the reference's own rule. Default is `everything`: every shell
+  console and every file change arrives open, the shipped look. `reduce_motion`
+  drives `Cx::reduced_motion` for the whole frame plus `tx.instant()` on the
+  sidebar fold; `sidebar_folded` is the launch state; `wrap_code_blocks` drops
+  the console's 240 pt cap for real. Six scenes are registered and pass the
+  ergonomics gate (24 scenes total).
+files:
+  - path: crates/bionichat-core/src/prefs.rs
+    change: >-
+      New. `Category` (7, in the reference's order), `Placement`,
+      `Activity`, `Preset`, `PRESETS` (5, verbatim from `detail.rs`),
+      `Prefs`, `load`, `save` through `crate::write_atomic`. 442 lines.
+  - path: crates/bionichat-core/src/prefs/tests.rs
+    change: >-
+      New. The 16 prefs tests, split out of the module to keep the production
+      file under the size gate. 275 lines.
+  - path: crates/bionichat/src/settings/mod.rs
+    change: >-
+      New module root replacing the deleted one-column `settings.rs`. `Page`
+      (5), the rail, the page dispatch, `change()` (edit prefs, re-read the
+      detail, save), and the two shared text helpers.
+  - path: crates/bionichat/src/settings/widgets.rs
+    change: >-
+      New. `list` (the card), `setting` (a row), `section`, `switch`,
+      `segmented`, and the three text styles from plan §1.
+  - path: crates/bionichat/src/settings/timeline.rs
+    change: >-
+      New. The five preset stops, the preset name + description line, the
+      Advanced rows for Shell / Edits / Other tools, and wrap code blocks.
+  - path: crates/bionichat/src/settings/appearance.rs
+    change: New. Reduce motion and Sidebar starts folded, both wired.
+  - path: crates/bionichat/src/settings/servers.rs
+    change: >-
+      New. One section per registry server (name, namespace, transport,
+      built-in, autorestart) and a row per advertised tool with an
+      Allow/Ask/Block control that writes through `Hub::set_policy`.
+  - path: crates/bionichat/src/settings/connection.rs
+    change: >-
+      New. The public-link card (Address, Port, Sessions, Copy link) and the
+      hidden-sessions card, moved out of the old `settings.rs` into rows.
+  - path: crates/bionichat/src/settings/about.rs
+    change: >-
+      New. Name, Version (`CARGO_PKG_VERSION`), Build target (OS · arch),
+      Licence (`CARGO_PKG_LICENSE`) and the repository as a real link.
+  - path: crates/bionichat/src/settings.rs
+    change: Deleted; replaced by `settings/mod.rs`.
+  - path: crates/bionichat/src/state/servers.rs
+    change: >-
+      New. `ServerInfo::all(&Hub)` and `stamp()`: the registry's servers with
+      the tools each advertised and the decision in force for each.
+  - path: crates/bionichat-core/src/lib.rs
+    change: >-
+      `pub mod prefs;`, `pub use prefs::Prefs;`, and `write_atomic` moved here
+      so prefs and the three hub stores share one implementation.
+  - path: crates/bionichat-core/src/hub/sessions.rs
+    change: >-
+      Its local `write_atomic` became `pub(super) use crate::write_atomic;` so
+      `projects.rs` and `activity.rs` keep their import unchanged.
+  - path: crates/bionichat-core/src/hub/mod.rs
+    change: >-
+      Two additions next to `registry()`: `set_policy(server, tool, decision)`
+      (load, set, save; refuses an unregistered server) and
+      `tools_of(server)` (the cached `tools/list`).
+  - path: crates/bionichat-core/src/hub/tests/policy.rs
+    change: >-
+      Two tests for the new API: `set_policy_writes_the_registry_file` and
+      `tools_of_is_empty_until_the_server_has_listed`.
+  - path: crates/bionichat/src/state.rs
+    change: >-
+      `prefs`, `page`, `servers` fields; `startup()` (defaults + the remembered
+      prefs, live window only); `starts_open`, `apply_detail`, `adopt_prefs`;
+      `visible_calls` (the detail's filter); `Call::category`; `prefs_path`,
+      `load_prefs`, `save_prefs`.
+  - path: crates/bionichat/src/state/scenes.rs
+    change: >-
+      Six new scenes plus their fixtures: the five pages, and the session under
+      the quietest preset. The Servers fixture never touches `registry.json`.
+  - path: crates/bionichat/src/state/tests.rs
+    change: >-
+      Three new tests: the detail decides which bodies open, a hidden category
+      is not rendered, and a session whose calls are all hidden keeps its count.
+  - path: crates/bionichat/src/session_view.rs
+    change: >-
+      Draws `visible_calls`, says how many calls the detail hides, and no longer
+      claims "details weren't saved" for calls that are only hidden.
+  - path: crates/bionichat/src/session_view/tool.rs
+    change: >-
+      `tool(call, open, wrap, k)`; with wrap on, the console keeps its card but
+      loses the 240 pt viewport, so the whole output is drawn.
+  - path: crates/bionichat/src/window.rs
+    change: >-
+      `cx.reduced_motion(s.prefs.reduce_motion)` each frame, and the sidebar
+      fold commits with `tx.instant()` under reduce motion.
+  - path: crates/bionichat/src/main.rs
+    change: >-
+      `--tree` is decided once; the live window is built from `state::startup`
+      (which loads prefs before the first frame) and the poll carries the
+      registry view in its stamp.
+  - path: crates/bionichat/Cargo.toml
+    change: "`repository = \"https://github.com/youssefvdel/bionichat\"`, so About's link is the manifest's own."
+  - path: crates/bionichat/tests/ergonomics.rs
+    change: >-
+      The six scenes added to `SCENES`, and the scroll-viewport list now names
+      the two surfaces the app has (`session-scroll`, `settings-page`).
+  - path: docs/tasks/settings-tab/build-report.yaml
+    change: this report.
+hunk: |
+  // crates/bionichat/src/state.rs — the detail drives what is open and what is drawn
+  fn starts_open(&self, call: &Call) -> bool {
+      call.readable() && (call.status == Status::Failed || self.prefs.shows_open(call.category()))
+  }
+  pub(crate) fn apply_detail(&mut self) {
+      self.expanded = self.calls.iter().filter(|call| self.starts_open(call)).map(|c| c.id).collect();
+  }
+  pub(crate) fn visible_calls(&self, sid: &str) -> Vec<&Call> {
+      self.calls
+          .iter()
+          .filter(|call| call.chat.as_deref() == Some(sid))
+          .filter(|call| self.prefs.placement(call.category()) != Placement::Hidden)
+          .collect()
+  }
+
+  // crates/bionichat-core/src/prefs.rs — one method answers "is this open?"
+  pub fn shows_open(&self, category: Category) -> bool {
+      category.has_details()
+          && self.placement(category) == Placement::Separate
+          && self.activity(category).expanded
+  }
+
+  // crates/bionichat-core/src/hub/mod.rs — the smallest write API for the page
+  pub fn set_policy(&self, server: &str, tool: &str, decision: Decision) -> Result<(), String> {
+      let mut registry = self.registry();
+      if registry.server(server).is_none() {
+          return Err(format!("no registered server `{server}`"));
+      }
+      registry.set_policy(server, tool, decision);
+      registry::save(&self.registry_path, &registry)
+  }
+api_check:
+  - claim: "`El` has `role`, `label`, `focus_selected`, `checked`, `help`, `href`, `padding`, `hover`, `on_press`, `on_press_tx`, `scroll`, `max_h`, `border`, `border_layout`, `wrap`, `my`, `py`."
+    evidence: "grep of ~/.cargo/git/checkouts/rune-c9b805e9ed8a3730/4918969/crates/rune/src/el*.rs; `href` at el/a11y.rs:225-237, `focus_selected` at el/focus.rs:238."
+  - claim: "`SegmentedControl::on_pick(f)` exists with `Fn(&mut S, usize, &mut Tx) + Clone`, and its built segments are 28 pt tall (so they clear the 24 pt floor); `Switch::web()` is 24×16, 24 pt tall once `padding(4.0)` is applied."
+    evidence: "crates/rune-kit/src/controls/segmented.rs:272-277 and 280-300; controls/switch.rs:162-172 (`web_control` box 24×16); measured in the tree: switch 32×24, segment 57.98×28."
+  - claim: "`Cx::reduced_motion(on)` overrides the host preference for the commit, and is the documented hook for builders that pick different motion under it."
+    evidence: "crates/rune/src/runtime/cx.rs:694-701."
+  - claim: "`Tx::open_url(&str) -> Result<(), OpenUrlError>`."
+    evidence: "crates/rune/src/el/tx.rs:684-687."
+  - claim: "`Shadow { spread, color }` is what a half-pixel ring is drawn with in this kit; `rune::rule(w, c)` is a hairline."
+    evidence: "crates/rune-kit/src/controls/segmented.rs:296-300; crates/rune/src/el.rs:423."
+commands:
+  - cmd: cargo test -p bionichat-core
+    exit: 0
+  - cmd: cargo test -p bionichat
+    exit: 0
+  - cmd: cargo clippy --workspace --all-targets -- -D warnings
+    exit: 0
+  - cmd: cargo build -p bionichat
+    exit: 0
+  - cmd: ./target/debug/bionichat --tree /tmp/ev-settings-timeline.json --scene settings-timeline --size 1280x720
+    exit: 0
+  - cmd: ./target/debug/bionichat --tree /tmp/ev-settings-appearance.json --scene settings-appearance --size 1280x720
+    exit: 0
+  - cmd: ./target/debug/bionichat --tree /tmp/ev-settings-servers.json --scene settings-servers --size 1280x720
+    exit: 0
+  - cmd: ./target/debug/bionichat --tree /tmp/ev-settings-connection.json --scene settings-connection --size 1280x720
+    exit: 0
+  - cmd: ./target/debug/bionichat --tree /tmp/ev-settings-about.json --scene settings-about --size 1280x720
+    exit: 0
+  - cmd: ./target/debug/bionichat --tree /tmp/ev-settings-messages-only.json --scene settings-messages-only --size 1280x720
+    exit: 0
+  - cmd: rustfmt --edition 2024 --check --config skip_children=true <22 touched files>
+    exit: 0
+  - cmd: ./scripts/check-file-size.sh
+    exit: 0
+evidence:
+  - "cargo test -p bionichat-core: exit 0, `test result: ok. 96 passed` (was 78; +16 prefs, +2 hub policy)."
+  - "cargo test -p bionichat: exit 0, `21 passed` unit + `1 passed` (every_scene_meets_the_bar over 24 scenes, was 18)."
+  - "clippy -D warnings: exit 0, zero warnings/errors in the log."
+  - "settings-timeline jq: preset stops=5, nav rows=5, nav groups=2, advanced rows=3, wrap row=1, stop w×h=24.0×24.0, rail=[266,64,220,168], content=[514,64,720,484], setting- keys = setting-detail,setting-shell,setting-edit,setting-tools,setting-wrap-code-blocks."
+  - "settings-appearance jq: switches=2, reduce-motion-switch 32×24, sidebar-folded-switch 32×24."
+  - "settings-servers jq: server-core and server-notes present; 5 policy rows keyed setting-policy-core-{bash,edit,read,skill,write}; radio segments 57.98×28."
+  - "settings-connection jq: rows = setting-address,setting-port,setting-sessions,setting-copy-link; `Copy link` button 81.61×24; address text = https://bionichat.example.com; port text = 8787; sessions text = 1."
+  - "settings-about jq: about-version text = 0.1.0; `cargo pkgid -p bionichat` = path+file:///...crates/bionichat#0.1.0 (equal); about-repository = https://github.com/youssefvdel/bionichat, role link, 24 pt tall."
+  - "settings-messages-only jq: console keys=0, file- keys=0, call keys=0; the view says \"These calls are hidden by Timeline detail.\""
+  - "horizontal overflow per scene (elements with x<-0.5 or x+w>1280.5): 0 for all six."
+  - "REQ-09 / ACC-11 values read off the settings-timeline tree: card radius=8.0 at [514,96,720,452] with a #ffffff14 0.5 ring; row `setting-shell` = 77 pt tall (20 + 37 + 20), title 13/530 lh 16 tracking -0.04, description 13/440 lh 20; nav item h=28 radius=6; rail 220 wide 28 pt from a 720 column."
+  - "mutation 1 (a preset pick that does not persist): removing `self.activities = preset.detail;` from `Prefs::pick` turned 4 tests red — a_preset_rewrites_every_activity (\"shell: left Separate, right Hidden\"), roundtrip_keeps_every_setting, a_file_that_names_a_preset_takes_its_table (\"left everything, right quiet\"), a_hidden_category_does_not_count_its_detail_against_a_preset. Restored from /tmp/opencode/prefs.rs.orig: sha256 e7b7e63f795d499c79c53d81a5d350a5c5be53ab5532b62a90dd927f877a1304 equals the recorded one; 15/15 green again."
+  - "mutation 2 (a hidden category that still renders): dropping the placement filter from `State::visible_calls` turned a_hidden_category_is_not_rendered red and made the messages-only scene render `file-1` (file- keys 0 -> 1, so ACC-10's jq fails). Restored from /tmp/opencode/state.rs.orig: sha256 28251679fb033bcfa3cf3a5bf68d6dbfa2769a5d8c73fed1f742ea21e8ac558f equals the recorded one; file- keys back to 0."
+  - "Largest new file: prefs.rs 442 lines; largest touched file: state.rs 559. Gate limit is 600 (CONSTRAINTS.md), not 400: every new file is anyway under 443."
+not_verified:
+  - "ACC-07 and ACC-08's click half: no window was started and nothing was restarted, per the brief. The write path is one line deep (settings::change -> state::save_prefs -> prefs::save) and its halves are covered by the save/load round-trip tests; the live click and the restart are the orchestrator's check."
+  - "The Servers page against a live hub: the scene draws a fixture. `set_policy` is covered by a hub test that writes and re-reads a temp `registry.json`, and `prepare` never ran against the operator's real file in this session."
+  - "Reduce motion was not watched on screen. The wiring is `Cx::reduced_motion` (measured in the tree only as an unchanged layout) plus `tx.instant()` on the fold; that the eye sees no travel is the live check."
+skips:
+  - "Plan §9, all of it: no add/remove server, no provider accounts, no worktrees, no notifications, no i18n, no themes, no fonts, no zoom, no tab strip, no settings search, no keybind editor."
+  - "Plan §9's three rows (changed files, timeline width, background activity): not drawn. There are no turn groups and no subagents to place."
+  - "The reference's drag handle on the preset scale: five 24 pt buttons take a click, which is the whole interaction here. The stops, their order and the summary line under them are the reference's."
+  - "About's wordmark, credits and notices: this build has no contributors list to claim, and inventing one would break REQ-06."
+  - "The four categories Bionichat does not render (thinking, subagents, notices, commentary) are stored but have no Advanced row: a switch that changes nothing is worse than no switch."
+  - "`cargo fmt` was not run; every touched file was wrapped by hand and `rustfmt --check` is clean."
+risks_found:
+  - "(Round 1; fixed in round 2.) `app::prepare` re-inserted `Allow` for `core__bash`, `core__write` and `core__edit` on every launch, so a Block set on the Servers page was reverted at the next start. Round 2 made the defaulting yield to a stored key."
+  - "(Round 1; fixed in round 2.) The ergonomics gate's Hick's-law check read `el[\"selected\"]`, which the tree never writes, so it could not fail. Round 2 counts real decision groups: nav `role=tab` plus each segmented control's visible `role=radio` stops."
+  - "(Round 1; fixed in round 2.) A fresh launch showed a server with no policy rows until a client had done `tools/list`. Round 2 lists every `server__tool` key the registry already holds, and keeps the sentence only for a server with no known tools."
+  - "`Hub::set_policy` reads, edits and rewrites `registry.json` with no lock: a hand edit saved between the read and the write is lost. Same shape as `registry::save` elsewhere; it needs a file lock only if two writers ever exist."
+  - "`reduce_motion` is the runtime's switch, so under it Rune still lets opacity and colour \"briefly fade\" rather than freeze. The 0.15 s hover fades on rows and consoles shorten instead of vanishing; that is the runtime's documented reduced path, not a setting I left inert."
+  - "`wrap_code_blocks` genuinely changes the shell console (240 pt cap removed). File cards never had a cap — their diff lines already wrap — so the switch has no effect there, and the report says so rather than adding a fake change."
+  - "Prefs are loaded in the app constructor for the live window and deliberately not for `--tree`, so scenes stay deterministic. Two windows of the same build would each write the whole file; last write wins, as with `sessions.json`."
+reasons: []
+
+fix_round_2:
+  status: done
+  summary: >-
+    Five defects from the live check, fixed without touching the hub's decision
+    logic, the registry format or the tunnel: (A) `prepare` now seeds the three
+    core policies with `or_insert`, so a stored Deny/Ask survives a launch;
+    (B) the Hick's-law gate counts real decision groups instead of a field the
+    tree never writes, and is proven able to fail at a limit of 4; (C) the
+    Servers page lists every `server__tool` key the registry already holds
+    (plus runtime listings) instead of claiming no tool list exists; (D) the
+    policy control offers Allow/Block only, with one caption saying approval
+    prompts are not built; (E) the Connection page's section heading now says
+    "Connection".
+  files:
+    - path: crates/bionichat-core/src/app.rs
+      change: >-
+        Extracted `default_policies(&mut Registry)` out of `prepare` and
+        switched `insert` to `entry(key).or_insert(Decision::Allow)`. Two new
+        tests: `a_stored_decision_survives_the_defaults` (Deny on
+        `core__bash`, Ask on `core__write`) and
+        `a_fresh_registry_defaults_to_allow`.
+    - path: crates/bionichat/src/state/servers.rs
+      change: >-
+        New pure `known_tools(policies, server, listed)`: registry `server__tool`
+        keys via `split_once("__")`, merged with runtime `tools_of`, sorted,
+        deduplicated; a runtime-only tool takes the policy engine's default.
+        Two tests cover the merge. `ServerInfo::all` calls it.
+    - path: crates/bionichat/src/settings/servers.rs
+      change: >-
+        `DECISIONS` is now [Allow, Deny] with labels ["Allow", "Block"]; a stored
+        Ask (legacy) reads Block because a call it judges is refused. One
+        `servers-caption` under the sections: "Approval prompts are not built
+        yet, so a call is either allowed or refused." Module docs updated.
+    - path: crates/bionichat/src/settings/connection.rs
+      change: >-
+        Section heading "Public link" -> "Connection".
+    - path: crates/bionichat/tests/ergonomics.rs
+      change: >-
+        Hick's-law check now counts each decision group: `role == "tab"` for the
+        nav, and each segmented control's visible `role == "radio"` stops
+        grouped by parent path; limit is `MAX_CHOICES = 7`. Comment says what
+        is counted and why Hick's law is per decision, not per page.
+  commands:
+    - cmd: cargo test -p bionichat-core
+      exit: 0
+    - cmd: cargo test -p bionichat
+      exit: 0
+    - cmd: cargo clippy --workspace --all-targets -- -D warnings
+      exit: 0
+    - cmd: cargo build -p bionichat
+      exit: 0
+    - cmd: ./target/debug/bionichat --tree /tmp/opencode/trees/servers-final.json --scene settings-servers --size 1280x720
+      exit: 0
+    - cmd: rustfmt --edition 2024 --check crates/bionichat-core/src/app.rs crates/bionichat/src/state/servers.rs crates/bionichat/src/settings/servers.rs crates/bionichat/src/settings/connection.rs crates/bionichat/tests/ergonomics.rs
+      exit: 0
+    - cmd: ./scripts/check-file-size.sh
+      exit: 0
+  evidence:
+    - "cargo test -p bionichat-core: 98 passed; both new A tests named in the output."
+    - "cargo test -p bionichat: 23 unit passed (incl. the two state::servers tests) + every_scene_meets_the_bar over 24 scenes."
+    - "settings-servers jq: core__bash / core__edit / core__write each policy_rows=1 stops=2 labels=Allow,Block; ask_labels=0; caption text present."
+    - "settings-connection jq: text \"Connection\" count=2 (nav + heading), \"Public link\" count=0."
+    - "settings-servers: the \"No tool list yet\" sentence appears only under servers-section-notes; servers-section-core has zero."
+    - "B mutation: MAX_CHOICES 7 -> 4 made settings-timeline red (\"nav offers 5 choices, above Hick's 4\") plus the other five settings scenes; restored from /tmp/opencode/ergonomics.before; sha256 10c720c38afd3f7aadc3a423e3ba99de3fe201fe20ccd0e4d644a2704b7b5b95 before and after; cmp byte-identical."
+    - "Live registry.json read: servers=[core], policies=[core__bash, core__edit, core__write], so the live page has three rows with no client listing."
+  not_verified:
+    - "The running window (PID 1699443) still has the pre-change image; nothing was restarted, per the brief. A relaunch is needed to see these five fixes live."
+    - "The Servers scene draws the fixture in scenes.rs; it keeps one legacy Ask (write) on purpose, which renders Block, so the legacy path stays covered."
+  skips:
+    - "No change to `registry.rs`, the hub's decision logic, the tunnel, or the file format; no new dependency."
+    - "No change to how `prepare` treats a legacy Ask: it survives, as A requires, and the page shows it as Block."
+

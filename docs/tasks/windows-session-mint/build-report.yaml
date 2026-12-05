@@ -1,0 +1,75 @@
+agent: builder
+status: done
+summary: >
+  mint() no longer opens /dev/urandom: it fills the same 12-byte buffer with
+  getrandom::getrandom (getrandom 0.2.17, already in Cargo.lock, now a direct
+  dependency of bionichat-core). The id is still 24 lowercase hex characters
+  and the failure path still panics with "cannot mint a session id", so a
+  stateless client on Windows no longer hits a missing device node. A unit test
+  proves 100 mints are 24-char lowercase hex and pairwise distinct. The Windows
+  release build with +crt-static finishes with zero warnings; one targeted
+  /ignore:4099 link arg for the msvc target silences lld-link's LNK4099
+  missing-PDB notices for xwin's own static CRT libraries.
+files:
+  - path: crates/bionichat-core/src/app.rs
+    change: >
+      mint() replaced std::fs::File::open("/dev/urandom") + read_exact with
+      getrandom::getrandom(&mut bytes).expect("cannot mint a session id").
+      Signature, buffer size and the {b:02x} hex formatting are unchanged.
+      tests module: added `use std::collections::HashSet;` and
+      mint_gives_distinct_lowercase_hex_ids (100 mints: len 24, bytes are
+      0-9/a-f, HashSet insert must succeed for each).
+  - path: crates/bionichat-core/Cargo.toml
+    change: 'Added `getrandom = "0.2"` to [dependencies].'
+  - path: Cargo.lock
+    change: >
+      bionichat-core's dependency list gains "getrandom 0.2.17". No new package
+      entry: the 0.2.17 package block was already in the lock, so no new crate
+      is downloaded or compiled by this change.
+  - path: .cargo/config.toml
+    change: >
+      New file. [target.x86_64-pc-windows-msvc] rustflags = ["-C",
+      "link-arg=/ignore:4099"]. Cargo applies these on top of the caller's
+      RUSTFLAGS (verified: one rustc invocation carried both +crt-static and
+      /ignore:4099). Scoped to msvc and to the single LNK4099 id; every other
+      linker diagnostic, including LNK4098, still surfaces.
+commands:
+  - cmd: "cargo test -p bionichat-core mint_gives_distinct_lowercase_hex_ids"
+    exit: 0
+  - cmd: "cargo test -p bionichat-core"
+    exit: 0
+  - cmd: "cargo test -p bionichat"
+    exit: 0
+  - cmd: "cargo clippy --workspace --all-targets -- -D warnings"
+    exit: 0
+  - cmd: "cargo build -p bionichat"
+    exit: 0
+  - cmd: 'RUSTFLAGS="-C target-feature=+crt-static" cargo xwin build --release --target x86_64-pc-windows-msvc -p bionichat -p bionichat-tunnel -p core'
+    exit: 0
+  - cmd: "rustfmt --edition 2024 --check crates/bionichat-core/src/app.rs"
+    exit: 0
+  - cmd: "./scripts/check-file-size.sh"
+    exit: 0
+evidence:
+  - "ACC1: 78 passed, 0 failed. New test: app::tests::mint_gives_distinct_lowercase_hex_ids ... ok (77 before, 78 after)."
+  - "Mutation check: mint() forced to return a constant 24-char string made the new test fail - 'panicked ... duplicate session id', test result FAILED, exit 101. Restored, single test green again. The test is not decoration."
+  - "Baseline before the change: the new test passed with the /dev/urandom body on Linux, as expected - the platform defect is invisible to a Linux test, so the Windows build is the real check."
+  - "ACC2: 18 passed (integration/ergonomics) + 1 passed (display scene test), 0 failed."
+  - "ACC3: clippy clean workspace-wide, -D warnings, exit 0. No allow, no expect removed, no new suppression in Rust code."
+  - "ACC5 full tail (log /tmp/opencode/xwin-build.log, warning lines = 0, exit 0):"
+  - "   Compiling core v0.1.0 (/home/youssefvdel/Projects/Bionichat/tools/core)"
+  - "   Compiling bionichat-tunnel v0.1.0 (/home/youssefvdel/Projects/Bionichat/tools/tunnel)"
+  - "   Compiling bionichat v0.1.0 (/home/youssefvdel/Projects/Bionichat/crates/bionichat)"
+  - "    Finished `release` profile [optimized] target(s) in 17.10s"
+  - "First fully-relinked Windows build after adding .cargo/config.toml also ended clean: 3 crates + all deps recompiled, 'Finished `release` profile [optimized] target(s) in 3m 08s', zero warnings in the output."
+  - "ACC6: rustfmt --check exit 0; check-file-size.sh exit 0 ('every .rs under crates/ and tools/ is 600 lines or fewer'; app.rs is 265 lines)."
+  - "strings target/x86_64-pc-windows-msvc/release/bionichat.exe | grep -c /dev/urandom -> 0 (grep exit 1), same 0 for bionichat-tunnel.exe and core.exe."
+  - "Static CRT confirmed on the final exe by its import table (objdump -p): no VCRUNTIME140.dll, MSVCP140.dll or ucrtbase.dll; imports are kernel32/user32/ws2_32/bcrypt/dwrite/... only. Binary 36,974,080 bytes, mtime 2026-11-30_22:21:48."
+  - "getrandom 0.2.17 source read on this box before use: pub fn getrandom(dest: &mut [u8]) -> Result<(), Error>, Display on Error; windows impl uses ProcessPrng with RtlGenRandom fallback, no CRT dependency."
+  - "The LNK4099 warning is new-facing noise from rustc 1.99.1's default-warn linker_messages lint (rustc -W help lists linker-info allow / linker-messages warn); a dep-free probe crate reproduced it with identical RUSTFLAGS, and the same probe went to 0 warnings with the /ignore:4099 arg, which is why the arg is the fix rather than a lint allow."
+reasons: []
+skips:
+  - "cargo fmt not run (instructed); the edited Rust was wrapped by hand to rustfmt's shape and rustfmt --check passes on it."
+  - "Microsoft's CRT PDBs are not shipped by xwin, so LNK4099 cannot be fixed by pointing at them; /ignore:4099 hides only that missing-debug-info notice. Cost stated plainly: the static CRT objects carry no line numbers in a Windows debugger. Every other linker warning remains fatal-visible."
+  - "bionichat-core's own test binary would show the same LNK4099 if cross-tested under msvc; no cross test run is part of this task."
+  - "Worktree was already dirty before this task (modified Cargo files, untracked crates/bionichat-core/src/app.rs, hub/, docs/tasks, scripts/). Only the four files listed above were touched."

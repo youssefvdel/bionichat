@@ -16,6 +16,10 @@ pub struct Settings {
     /// Run with no window: hub, tools and link only.
     #[serde(default)]
     pub headless: bool,
+    /// The directory every relative path resolves against. Empty means the
+    /// account's home; a relative value is ignored rather than guessed at.
+    #[serde(default)]
+    pub root: Option<String>,
 }
 
 /// Read the file. A missing file and an unreadable one both mean "defaults",
@@ -72,6 +76,7 @@ mod tests {
         let wanted = Settings {
             tunnel_autostart: true,
             headless: true,
+            root: Some("/data".into()),
         };
         store(&path, &wanted).expect("store");
         assert_eq!(load(&path), wanted);

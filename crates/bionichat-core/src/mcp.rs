@@ -39,10 +39,21 @@ pub fn tool_info(tool: &rmcp::model::Tool) -> ToolInfo {
     }
 }
 
-/// Spawn the server and complete the MCP handshake.
+/// Connect to the server and complete the MCP handshake.
+///
+/// A stdio server is a process to spawn; a URL server speaks the streamable
+/// HTTP transport (POST for every message, SSE for the replies), which is what
+/// a remote server like Context7 actually serves.
 pub async fn connect(spec: &ServerSpec) -> Result<Client, String> {
-    let Transport::Stdio { command, args, env } = &spec.transport else {
-        return Err("http transport is not wired yet".to_string());
+    let (command, args, env) = match &spec.transport {
+        Transport::Stdio {
+            command,
+            args,
+            env,
+        } => (command, args, env),
+        Transport::Http { url, headers } => {
+            return connect_http(url, headers).await;
+        }
     };
 
     let args = args.clone();
@@ -64,6 +75,35 @@ pub async fn connect(spec: &ServerSpec) -> Result<Client, String> {
         .await
         .map_err(|_| format!("no handshake within {}s", CONNECT_TIMEOUT.as_secs()))?
         .map_err(|e| format!("handshake failed: {e}"))
+}
+
+/// The streamable HTTP transport: no process, one URL, optional headers.
+async fn connect_http(
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Result<Client, String> {
+    use rmcp::transport::streamable_http_client::{
+        StreamableHttpClientTransport, StreamableHttpClientTransportConfig,
+    };
+    let transport = if headers.is_empty() {
+        StreamableHttpClientTransport::from_uri(url)
+    } else {
+        let mut custom = std::collections::HashMap::new();
+        for (name, value) in headers {
+            let name = http::HeaderName::try_from(name.as_str())
+                .map_err(|error| format!("header `{name}`: {error}"))?;
+            let value = http::HeaderValue::try_from(value.as_str())
+                .map_err(|error| format!("header `{name}` value: {error}"))?;
+            custom.insert(name, value);
+        }
+        StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(url).custom_headers(custom),
+        )
+    };
+    tokio::time::timeout(CONNECT_TIMEOUT, ().serve(transport))
+        .await
+        .map_err(|_| format!("no handshake within {}s", CONNECT_TIMEOUT.as_secs()))?
+        .map_err(|error| format!("handshake failed: {error}"))
 }
 
 pub async fn list_tools(client: &Client) -> Result<Vec<ToolInfo>, String> {

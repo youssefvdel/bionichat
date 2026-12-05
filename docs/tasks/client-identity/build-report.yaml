@@ -1,0 +1,54 @@
+agent: builder
+status: done
+summary: >
+  stateless_identity now resolves through a known-client table: claude (contains
+  "claude" or starts with "anthropic"), gemini, chatgpt, opencode, the measured
+  generic-name + Google-UA case, and an explicit ("anonymous", "Anonymous")
+  fallback. client_icon gained the "anthropic" alias; Anonymous has no branch and
+  keeps drawing no logo. Tests cover all five fallbacks and the four logos.
+files:
+  - path: crates/bionichat-core/src/hub/http.rs
+    change: >
+      stateless_identity: name lowered once, UA lowered once, if/else table
+      returning Option<(&str,&str)>, single match mapping to owned (key, display);
+      unknown names now -> ("anonymous", "Anonymous") instead of the raw name.
+      Doc comment states the table is the whole known list, that anything else is
+      Anonymous by design until added here, and that a stateless client cannot
+      tell one chat from another. Signature and call site unchanged.
+  - path: crates/bionichat/src/sidebar.rs
+    change: >
+      client_icon first branch is now `contains("claude") || contains("anthropic")`;
+      other branches untouched, no branch for Anonymous. Added #[cfg(test)] mod
+      tests asserting Some for "Anthropic/Toolbox", "Gemini", "ChatGPT",
+      "OpenCode" and None for "Anonymous".
+  - path: crates/bionichat-core/src/hub/tests/http.rs
+    change: >
+      Added sync test stateless_identity_names_known_clients_and_anonymous_for_the_rest
+      over 8 cases, including the three required mappings (Anthropic/Toolbox,
+      Gemini, mcp+Google) and both anonymous cases (cursor/cursor/1.0,
+      ""/curl/8). Existing async tests unchanged and still pass.
+commands:
+  - cmd: "cargo check -p bionichat-core -p bionichat"
+    exit: 0
+  - cmd: "cargo test -p bionichat-core"
+    exit: 0
+  - cmd: "cargo test -p bionichat"
+    exit: 0
+  - cmd: "cargo clippy --workspace --all-targets -- -D warnings"
+    exit: 0
+  - cmd: "cargo build -p bionichat"
+    exit: 0
+  - cmd: "cargo fmt --check"
+    exit: 1
+evidence:
+  - "core tests: 59 passed, 0 failed; hub::tests::http::stateless_identity_names_known_clients_and_anonymous_for_the_rest ... ok"
+  - "core tests: stateless_initialize_keeps_one_session_per_identity still ok (mcp + Google -> one gemini visit, display 'Gemini')"
+  - "app tests: 9 passed 0 failed, sidebar::tests::client_icon_logos_known_clients_and_leaves_anonymous_bare ... ok; integration target 1 passed"
+  - "clippy finished clean on both crates, no allow/suppress added"
+  - "cargo fmt --check exits 1, but every hunk is pre-existing code this task did not touch (hub/http.rs:199 ensure_client_session call, hub/http.rs:244 pre-existing 4-line signature, tests/http.rs:55/63/96). No hunk covers the new test block or the new table. cargo fmt was not run, per instructions."
+  - "worktree was already dirty before this task (untracked hub/, sidebar.rs, state.rs, window.rs; deleted hub.rs; modified Cargo files). No file outside the three listed was edited."
+  - "no new dependency, no store change, no reformatting of unrelated code"
+reasons: []
+skips:
+  - "cargo fmt not run (instructed); pre-existing fmt drift in the same files left alone and reported"
+  - "ChatGPT path left as-is: x-openai-session still unverified on this box, so no behaviour was invented for it"

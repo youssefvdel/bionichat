@@ -1,9 +1,10 @@
 [package]
 name = "bionichat"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-or-later"
+repository = "https://github.com/youssefvdel/bionichat"
 publish = false
 
 [dependencies]
@@ -13,3 +14,10 @@ rune-kit = { workspace = true }
 rune-theme-opencode = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
+
+# Linux only: the X11 SHAPE fallback for a rounded window (see window_shape.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.14", default-features = false, features = ["shape"] }
+
+[lints]
+workspace = true

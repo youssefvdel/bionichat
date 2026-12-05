@@ -13,12 +13,10 @@ use std::{
 };
 
 use rmcp::{
+    model::{CallToolResult, ContentBlock, Tool, ToolAnnotations},
     ErrorData as McpError,
-    model::{
-        CallToolResult, ContentBlock, Tool, ToolAnnotations,
-    },
 };
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MAX_TIMEOUT_MS: u64 = 120_000;
@@ -40,13 +38,53 @@ fn truncate(text: &str) -> String {
     if text.len() <= OUTPUT_LIMIT {
         return text.to_string();
     }
-    format!("{}…[truncated, {} bytes total]", &text[..OUTPUT_LIMIT], text.len())
+    // Cut on a character boundary: a byte slice through a multi-byte character
+    // panics, and a test name or a path can be Arabic.
+    let mut end = OUTPUT_LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…[truncated, {} bytes total]", &text[..end], text.len())
+}
+
+/// The end of a log, cut on a character boundary for the same reason.
+fn tail(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_string();
+    }
+    let mut start = text.len() - limit;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…[earlier output omitted]\n{}", &text[start..])
+}
+
+/// The actual interpreter used by this tool, also advertised by the hub.
+pub const fn shell_name() -> &'static str {
+    if cfg!(windows) {
+        "cmd.exe /C"
+    } else {
+        "sh -c"
+    }
 }
 
 pub fn tools() -> Vec<Tool> {
     vec![Tool::new(
         "bash",
-        "Execute a shell command and return its output (exit code, stdout and stderr). Quote file paths containing spaces or special characters. Prefer the read, write and edit tools over shell commands when one of them does the job. Commands still running after their timeout are stopped. Pass workdir instead of changing directories inside the command. Set `background` true for a long command: it returns a job id at once, and `job` reads its log and state later.",
+        format!(
+            "Execution OS: {}. Shell: {}. {} Execute a shell command and return its output \
+             (exit code, stdout and stderr). Quote paths containing spaces. Prefer read, write \
+             and edit for file operations. Pass workdir instead of changing directories inside \
+             the command. Commands still running after their timeout are stopped. Set \
+             `background` true for a long command and use `job` to inspect its log and state.",
+            std::env::consts::OS,
+            shell_name(),
+            if cfg!(windows) {
+                "Use CMD syntax, not Bash or PowerShell syntax."
+            } else {
+                "Use POSIX shell syntax."
+            }
+        ),
         schema(
             json!({
                 "command": {
@@ -55,7 +93,7 @@ pub fn tools() -> Vec<Tool> {
                 },
                 "workdir": {
                     "type": "string",
-                    "description": "Working directory to execute the command in. Defaults to the user's home directory. When possible, avoid changing directories in the command and set the working directory here instead."
+                    "description": "Working directory to execute the command in. Defaults to the server's base directory (`system_info` reports it) or the chat's project folder, the same directory `read`, `write` and `edit` resolve against. When possible, avoid changing directories in the command and set the working directory here instead."
                 },
                 "timeout_ms": {
                     "type": "integer",
@@ -67,7 +105,7 @@ pub fn tools() -> Vec<Tool> {
                 },
                 "job": {
                     "type": "string",
-                    "description": "Job id to inspect: returns its state (running or exit code) and the tail of its output."
+                    "description": "Job id to inspect: returns its state (running or exit code), the log path, its size, and the tail of the output. Page through a long log with read on the returned path."
                 },
                 "kill": {
                     "type": "boolean",
@@ -96,11 +134,45 @@ fn jobs_dir() -> PathBuf {
 }
 
 fn new_job_id() -> String {
-    let millis = std::time::SystemTime::now()
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // Two calls in the same millisecond from one process is the normal case
+    // under parallel tests, and a reused id means two jobs write one log.
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
-    format!("{millis:x}{:04x}", std::process::id() & 0xffff)
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{nanos:x}{:04x}{n:03x}", std::process::id() & 0xffff)
+}
+
+/// A console application started by a window-subsystem process gets a console
+/// of its own, and Windows shows it — one flash per tool call. This flag gives
+/// the child no console window at all; its stdio is already a pipe, so nothing
+/// about the command changes except the window that never appears.
+///
+/// The same constant is applied in `bionichat-core` (`hide_window`) to the
+/// built-in server child; that crate cannot be reused here, because it depends
+/// on this one.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+fn no_window(cmd: &mut tokio::process::Command) {
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// The directory a command runs in when it names none.
+///
+/// One base for the whole install: the same directory `read`, `write` and
+/// `edit` resolve against, set by the server that hosts this tool. Without it
+/// a relative path means one thing to `write` and another to `bash`, which is
+/// exactly the bug that made a written file impossible to find.
+static DEFAULT_WORKDIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Set once, by the process that serves these tools, before the first call.
+pub fn set_default_workdir(dir: std::path::PathBuf) {
+    let _ = DEFAULT_WORKDIR.set(dir);
 }
 
 fn shell(command: &str, workdir: Option<&str>) -> tokio::process::Command {
@@ -110,6 +182,7 @@ fn shell(command: &str, workdir: Option<&str>) -> tokio::process::Command {
         let mut cmd = tokio::process::Command::new("cmd");
         cmd.arg("/C");
         cmd.as_std_mut().raw_arg(command);
+        no_window(&mut cmd);
         cmd
     };
     #[cfg(not(windows))]
@@ -118,19 +191,21 @@ fn shell(command: &str, workdir: Option<&str>) -> tokio::process::Command {
         sh.arg("-c").arg(command);
         sh
     };
-    match workdir {
-        Some(dir) => {
-            cmd.current_dir(dir);
-        }
-        None => {
-            if let Some(home) =
-                std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
-            {
-                cmd.current_dir(home);
-            }
-        }
-    }
+    apply_workdir(&mut cmd, workdir);
     cmd
+}
+
+/// The directory rule for both a foreground call and a background job: the
+/// call's own, else the install's base, else the account's home.
+fn apply_workdir(cmd: &mut tokio::process::Command, workdir: Option<&str>) {
+    if let Some(dir) = workdir {
+        cmd.current_dir(dir);
+    } else if let Some(base) = DEFAULT_WORKDIR.get() {
+        cmd.current_dir(base);
+    } else if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    {
+        cmd.current_dir(home);
+    }
 }
 
 fn report(exit: Option<i32>, stdout: &[u8], stderr: &[u8]) -> String {
@@ -142,31 +217,96 @@ fn report(exit: Option<i32>, stdout: &[u8], stderr: &[u8]) -> String {
     serde_json::to_string_pretty(&report).expect("report serializes")
 }
 
+/// The job's own script: the command, run as a child of the wrapper.
+///
+/// A file, not a `-c` string. `cmd /C` has no `{ }` grouping and no `$?`, and a
+/// `%ERRORLEVEL%` inside a `/C` line is expanded before the command runs — the
+/// old wrapper wrote the literal text `$?` on Windows and reported no exit
+/// code. Written once and read once, quotes, `&` and newlines mean what they
+/// mean to each shell.
+fn job_body(command: &str, windows: bool) -> String {
+    if windows {
+        format!("@echo off\r\n{command}\r\n")
+    } else {
+        format!("{command}\n")
+    }
+}
+
+/// The wrapper: run the body as a *child*, then record its exit code.
+///
+/// The child matters. A command that exits its shell (`exit 3`) would otherwise
+/// end the job before the code was written, and the job would read `running`
+/// forever. One level down, the wrapper survives the command.
+fn job_wrapper(body: &std::path::Path, exit: &std::path::Path, windows: bool) -> String {
+    if windows {
+        format!(
+            "@echo off\r\ncmd /C \"{}\"\r\necho %ERRORLEVEL% > \"{}\"\r\n",
+            body.display(),
+            exit.display()
+        )
+    } else {
+        format!("sh '{}'\necho $? > '{}'\n", body.display(), exit.display())
+    }
+}
+
+fn script_command(script: &std::path::Path) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let mut cmd = tokio::process::Command::new("cmd");
+        cmd.arg("/C").arg(script);
+        no_window(&mut cmd);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg(script);
+        // Its own process group, so `kill` reaches the command too — not only
+        // the wrapper that started it.
+        cmd.process_group(0);
+        cmd
+    }
+}
+
 /// Start a detached job. Returns the job id, or an internal error.
 fn start_background(command: &str, workdir: Option<&str>) -> Result<String, McpError> {
     let id = new_job_id();
     let dir = jobs_dir();
-    let log = dir.join(format!("{id}.log"));
-    let out = std::fs::File::create(&log)
+    let windows = cfg!(windows);
+    let ext = if windows { "cmd" } else { "sh" };
+    let log_path = dir.join(format!("{id}.log"));
+    let exit_path = dir.join(format!("{id}.exit"));
+    let body_path = dir.join(format!("{id}.job.{ext}"));
+    let script_path = dir.join(format!("{id}.{ext}"));
+    let write = |path: &std::path::Path, text: String| {
+        std::fs::write(path, text)
+            .map_err(|e| McpError::internal_error(format!("cannot write job script: {e}"), None))
+    };
+    write(&body_path, job_body(command, windows))?;
+    write(&script_path, job_wrapper(&body_path, &exit_path, windows))?;
+    let log = std::fs::File::create(&log_path)
         .map_err(|e| McpError::internal_error(format!("cannot create job log: {e}"), None))?;
-    let err = out
+    let err = log
         .try_clone()
         .map_err(|e| McpError::internal_error(format!("cannot clone job log: {e}"), None))?;
-    // The wrapper writes the exit code once the command ends, so `job` can tell
-    // running from finished without a process table.
-    let wrapped = format!("{{ {command}\n}} > '{}' 2>&1; echo $? > '{}'", log.display(), dir.join(format!("{id}.exit")).display());
-    let child = shell(&wrapped, workdir)
+    let mut cmd = script_command(&script_path);
+    apply_workdir(&mut cmd, workdir);
+    let child = cmd
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(log))
+        .stderr(std::process::Stdio::from(err))
         .spawn()
-        .map_err(|e| McpError::internal_error(format!("cannot spawn job: {e}"), None))?;
+        .map_err(|e| {
+            for path in [&body_path, &script_path, &log_path] {
+                let _ = std::fs::remove_file(path);
+            }
+            McpError::internal_error(format!("cannot spawn job: {e}"), None)
+        })?;
     if let Some(pid) = child.id() {
         let _ = std::fs::write(dir.join(format!("{id}.pid")), pid.to_string());
     }
-    // Detach: do not wait, and do not kill on drop.
+    // Detached: no wait, and the child is not killed when this handle drops.
     drop(child);
-    let _ = err;
     Ok(id)
 }
 
@@ -178,22 +318,31 @@ fn read_job(id: &str) -> Result<String, McpError> {
     let log = dir.join(format!("{id}.log"));
     let exit = dir.join(format!("{id}.exit"));
     if !log.exists() && !exit.exists() {
-        return Err(McpError::invalid_params(format!("bash: no job `{id}`"), None));
+        return Err(McpError::invalid_params(
+            format!("bash: no job `{id}`"),
+            None,
+        ));
     }
     let text = std::fs::read_to_string(&log).unwrap_or_default();
-    let tail: String = if text.len() > OUTPUT_LIMIT {
-        let start = text.len() - OUTPUT_LIMIT;
-        format!("…[earlier output omitted]{}", &text[start..])
-    } else {
-        text
-    };
+    let killed = dir.join(format!("{id}.killed"));
     let state = match std::fs::read_to_string(&exit) {
         Ok(code) => json!({ "state": "done", "exit_code": code.trim().parse::<i32>().ok() }),
+        // The wrapper was killed before it could write a code. Without this the
+        // job would read `running` for as long as the files exist.
+        Err(_) if killed.exists() => json!({ "state": "cancelled" }),
         Err(_) => json!({ "state": "running" }),
     };
     let mut report = state;
     report["job"] = json!(id);
-    report["output"] = json!(tail);
+    report["log"] = json!(log.display().to_string());
+    report["output_bytes"] = json!(text.len());
+    report["output_lines"] = json!(text.lines().count());
+    report["output"] = json!(tail(&text, OUTPUT_LIMIT));
+    if text.len() > OUTPUT_LIMIT {
+        report["note"] = json!(
+            "`output` is the end of the log. The whole log is at `log`: call read with that path and an offset to page through it."
+        );
+    }
     Ok(serde_json::to_string_pretty(&report).expect("job report serializes"))
 }
 
@@ -206,24 +355,50 @@ fn kill_job(id: &str) -> Result<String, McpError> {
         .map_err(|_| McpError::invalid_params(format!("bash: no job `{id}`"), None))?;
     let pid = pid.trim();
     if pid.is_empty() {
-        return Err(McpError::invalid_params(format!("bash: job `{id}` has no pid"), None));
+        return Err(McpError::invalid_params(
+            format!("bash: job `{id}` has no pid"),
+            None,
+        ));
     }
     #[cfg(windows)]
-    let status = std::process::Command::new("taskkill")
-        .args(["/PID", pid, "/T", "/F"])
-        .status();
+    let status = {
+        use std::os::windows::process::CommandExt as _;
+        std::process::Command::new("taskkill")
+            // The same reason as `shell`: no console window for the killer.
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["/PID", pid, "/T", "/F"])
+            .status()
+    };
     #[cfg(not(windows))]
-    let status = std::process::Command::new("kill").args(["-TERM", pid]).status();
+    let status = std::process::Command::new("kill")
+        // A negative pid is the whole group: the wrapper and the command it
+        // started. `--` keeps the pid from being read as a signal name.
+        .args(["-TERM", "--", &format!("-{pid}")])
+        .status();
     let ok = status.map(|s| s.success()).unwrap_or(false);
-    Ok(json!({ "job": id, "killed": ok }).to_string())
+    if ok {
+        let _ = std::fs::write(dir.join(format!("{id}.killed")), "");
+    }
+    Ok(
+        json!({ "job": id, "killed": ok, "state": if ok { "cancelled" } else { "running" } })
+            .to_string(),
+    )
 }
 
 pub async fn call(arguments: &Map<String, Value>) -> Result<CallToolResult, McpError> {
     if let Some(id) = arguments.get("job").and_then(Value::as_str) {
-        if arguments.get("kill").and_then(Value::as_bool).unwrap_or(false) {
-            return Ok(CallToolResult::success(vec![ContentBlock::text(kill_job(id)?)]));
+        if arguments
+            .get("kill")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(kill_job(
+                id,
+            )?)]));
         }
-        return Ok(CallToolResult::success(vec![ContentBlock::text(read_job(id)?)]));
+        return Ok(CallToolResult::success(vec![ContentBlock::text(read_job(
+            id,
+        )?)]));
     }
     let command = arguments
         .get("command")
@@ -233,7 +408,11 @@ pub async fn call(arguments: &Map<String, Value>) -> Result<CallToolResult, McpE
         return Err(McpError::invalid_params("bash: empty command", None));
     }
     let workdir = arguments.get("workdir").and_then(Value::as_str);
-    if arguments.get("background").and_then(Value::as_bool).unwrap_or(false) {
+    if arguments
+        .get("background")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
         let id = start_background(command, workdir)?;
         let dir = jobs_dir();
         let body = json!({
@@ -251,58 +430,59 @@ pub async fn call(arguments: &Map<String, Value>) -> Result<CallToolResult, McpE
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .clamp(1_000, MAX_TIMEOUT_MS);
-    let child = shell(command, workdir)
+    // `stdin` null, like a background job: the server's own stdin is the MCP
+    // pipe, and a program that reads it waits for a request that never comes —
+    // `git --version` took 15 s and timed out, `< NUL` took 0.9 s. Nothing the
+    // tool runs is interactive, so the child gets no stdin at all.
+    let mut child = shell(command, workdir)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| McpError::internal_error(format!("cannot spawn shell: {e}"), None))?;
-    let output = tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait_with_output())
-        .await
-        .map_err(|_| McpError::internal_error("bash timed out — process killed", None))?
-        .map_err(|e| McpError::internal_error(format!("bash failed: {e}"), None))?;
+    let mut out_pipe = child.stdout.take().expect("piped stdout");
+    let mut err_pipe = child.stderr.take().expect("piped stderr");
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut deadline = Box::pin(tokio::time::sleep(Duration::from_millis(timeout_ms)));
+    let collected = {
+        use tokio::io::AsyncReadExt as _;
+        let reading = async {
+            let (a, b) = tokio::join!(
+                out_pipe.read_to_end(&mut out),
+                err_pipe.read_to_end(&mut err),
+            );
+            let status = child.wait().await;
+            (a, b, status)
+        };
+        tokio::pin!(reading);
+        tokio::select! {
+            _ = &mut deadline => None,
+            (a, b, status) = &mut reading => Some((a, b, status)),
+        }
+    };
+    let Some((read_out, read_err, status)) = collected else {
+        // Kill *and* reap: a killed child nobody waits on stays a zombie for as
+        // long as this server runs.
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+        return Err(McpError::internal_error(
+            "bash timed out — the command was stopped",
+            None,
+        ));
+    };
+    read_out
+        .map_err(|e| McpError::internal_error(format!("bash: cannot read stdout: {e}"), None))?;
+    read_err
+        .map_err(|e| McpError::internal_error(format!("bash: cannot read stderr: {e}"), None))?;
+    let status = status.map_err(|e| McpError::internal_error(format!("bash failed: {e}"), None))?;
     Ok(CallToolResult::success(vec![ContentBlock::text(report(
-        output.status.code(),
-        &output.stdout,
-        &output.stderr,
+        status.code(),
+        &out,
+        &err,
     ))]))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn text_of(out: &CallToolResult) -> String {
-        serde_json::to_value(out).unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()
-    }
-
-    #[tokio::test]
-    async fn runs_and_reports_exit_code() {
-        let mut args = Map::new();
-        args.insert("command".into(), json!("printf hi; exit 3"));
-        let text = text_of(&call(&args).await.unwrap());
-        assert!(text.contains("\"exit_code\": 3"), "{text}");
-        assert!(text.contains("hi"), "{text}");
-    }
-
-    #[tokio::test]
-    async fn background_job_reports_running_then_done() {
-        let mut args = Map::new();
-        args.insert("command".into(), json!("sleep 0.2; echo bg-ok"));
-        args.insert("background".into(), json!(true));
-        let started = text_of(&call(&args).await.unwrap());
-        let id = started
-            .split("\"job\": \"")
-            .nth(1)
-            .and_then(|s| s.split('"').next())
-            .expect("job id");
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        let mut inspect = Map::new();
-        inspect.insert("job".into(), json!(id));
-        let text = text_of(&call(&inspect).await.unwrap());
-        assert!(text.contains("\"state\": \"done\""), "{text}");
-        assert!(text.contains("bg-ok"), "{text}");
-    }
-}
+mod tests;

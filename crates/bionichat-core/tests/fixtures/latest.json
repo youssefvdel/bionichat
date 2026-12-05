@@ -1,0 +1,13 @@
+{
+  "version": "9.9.9",
+  "channel": "stable",
+  "published_at": "2026-12-02T20:00:00Z",
+  "notes_url": "https://github.com/youssefvdel/bionichat/releases/tag/v9.9.9",
+  "targets": {
+    "windows-x64": {
+      "url": "https://github.com/youssefvdel/bionichat/releases/download/v9.9.9/bionichat-windows-x64.zip",
+      "size": 1048576,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  }
+}

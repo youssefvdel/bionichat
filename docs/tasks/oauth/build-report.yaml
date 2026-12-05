@@ -1,0 +1,67 @@
+task: task-oauth-mcp
+status: done
+summary: >-
+  OAuth 2.1 authorization and a bearer resource server for the hub, plus the
+  Settings kill switch. Tokens are opaque 256-bit values stored as SHA-256
+  hashes in a 0600 oauth.json; PKCE is S256-only and enforced at /token; /mcp
+  answers 401 with a WWW-Authenticate resource_metadata challenge and 403 on an
+  insufficient scope; /revoke and the Settings per-grant kill take effect on the
+  next call; the legacy /s/<secret>/mcp route is unchanged. Enforcement is off
+  by default and turned on from Settings, because the path-secret store must
+  keep working until the user opts in. The architecture's loopback exemption is
+  not implemented: the tunnel forwards the client's Host header verbatim, so a
+  spoofed loopback Host would bypass any host-based exemption; with enforcement
+  on every /mcp call needs a bearer.
+files:
+  - crates/bionichat-core/Cargo.toml
+  - crates/bionichat-core/src/lib.rs
+  - crates/bionichat-core/src/oauth.rs
+  - crates/bionichat-core/src/oauth/store.rs
+  - crates/bionichat-core/src/oauth/http.rs
+  - crates/bionichat-core/src/hub/mod.rs
+  - crates/bionichat-core/src/hub/http.rs
+  - crates/bionichat-core/src/hub/tools.rs
+  - crates/bionichat-core/src/hub/request_log.rs
+  - crates/bionichat-core/src/app.rs
+  - crates/bionichat-core/src/hub/tests/mod.rs
+  - crates/bionichat-core/src/hub/tests/oauth.rs
+  - crates/bionichat-core/src/hub/tests/access.rs
+  - crates/bionichat/src/main.rs
+  - crates/bionichat/src/state.rs
+  - crates/bionichat/src/state/polled.rs
+  - crates/bionichat/src/state/tests.rs
+  - crates/bionichat/src/settings/connection.rs
+steps:
+  - id: PLAN-1
+    result: pass
+  - id: PLAN-2
+    result: pass
+  - id: PLAN-3
+    result: pass
+  - id: PLAN-4
+    result: pass
+  - id: PLAN-5
+    result: pass
+  - id: PLAN-6
+    result: pass
+  - id: PLAN-7
+    result: pass
+checks:
+  - id: CHECK-1
+    cmd: "cargo test -p bionichat-core"
+    exit: 0
+    result: pass
+  - id: CHECK-2
+    cmd: "cargo test -p bionichat"
+    exit: 0
+    result: pass
+  - id: CHECK-3
+    cmd: "cargo clippy --workspace --all-targets -- -D warnings"
+    exit: 0
+    result: pass
+  - id: CHECK-4
+    cmd: "cargo build -p bionichat"
+    exit: 0
+    result: pass
+not_run: []
+reasons: []

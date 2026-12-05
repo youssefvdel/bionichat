@@ -20,11 +20,11 @@ web view, no JavaScript.
 | path | what |
 |---|---|
 | `crates/bionichat-core` | hub, MCP client, policy, registry, tunnel, settings — no windowing |
-| `crates/bionichat` | the Rune window (binary `bionichat`) |
-| `tools/core` | the built-in MCP server: `core_read write edit bash skill` |
+| `crates/bionichat` | the Rune window and the whole install (`bionichat.exe`; `--mcp-core` is its built-in tool server) |
+| `tools/core` | the built-in MCP server as a standalone binary, for the hub's tests |
 | `tools/fs`, `tools/bash`, `tools/skill` | libraries behind that server |
-| `tools/tunnel` | the public-link helper |
-| `vendor/opentunnel` | the tunnel client it wraps |
+| `tools/tunnel` | an optional CLI to revoke the public link; the app runs the tunnel in-process |
+| `vendor/opentunnel` | the tunnel library it links |
 | `docs/` | specs, the handoff, and `UI-MATH.md` (the measured numbers) |
 
 `bionichat-core` never links a window toolkit, which is why it tests in under a
@@ -63,7 +63,7 @@ WCAG floors against it, so a regression fails `cargo test`.
 
 | file | what |
 |---|---|
-| `~/.local/share/com.bionichat.app/registry.json` | servers, transports, per-tool policy |
+| `~/.local/share/bionichat/registry.json` | servers, transports, per-tool policy |
 | `…/settings.json` | tunnel autostart, headless |
 | `…/projects.json` | folders the agent may work in |
 | `~/.cache/bionichat/jobs/` | detached `core_bash` job logs |
@@ -72,20 +72,25 @@ The hub listens on `127.0.0.1:8787` (JSON-RPC over POST, no SSE).
 
 ## What works today
 
-- The hub: tool union across servers, per-tool Ask/Deny policy with approvals,
-  the activity feed, image publishing, the tunnel helper. **43 tests, 0 failed.**
-- The window: the OpenCode theme and components, the Overview board, Projects
-  and Settings placeholders, a real title bar. **Its data is still fake** —
-  wiring it to the hub is the next step.
+- One executable. `bionichat.exe` is the window, the built-in MCP tools
+  (`--mcp-core` spawns itself) and the public link, which runs in-process.
+- The hub: tool union across servers, per-tool Allow/Deny, the activity feed,
+  OAuth 2.1 grants with a styled consent page and PKCE, the OpenTunnel link.
+- Settings: Tools (add or remove a server, paste Anthropic-style JSON, see each
+  server's tools), Connection (address, clients, revoke), Appearance (colour
+  scheme, six themes, motion), Timeline, About.
+- Updates: a signed manifest on the `update` branch, a verified download, an
+  in-place swap with the previous build kept for a manual restore.
+- `176` core tests, `36` window tests and a scene gate that measures every
+  screen; `cargo clippy --workspace --all-targets -- -D warnings` is clean.
 
 ## What is not done
 
-- The window shows sample calls; the hub is not started from it yet
-  (`docs/specs/app-layer.md`).
-- No approval prompt in the window, so an Ask policy cannot be answered there.
-- No packaging: no installer, no zip. That returns with the Rune bundler.
-- Windows and macOS are untested. Rune supports both; nobody has run this build
-  there.
+- No installer. Download the zip, keep the folder, run the exe — that folder is
+  the install. Rune's bundler is the eventual answer.
+- No Authenticode. Windows shows "Windows protected your PC" on first run;
+  choose *More info* → *Run anyway*.
+- macOS is untested. `beta` channel and binary deltas are deferred.
 
 ## Docs
 

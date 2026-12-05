@@ -1,0 +1,498 @@
+reviewer: readiness
+round: 3
+verdict: fail
+
+frozen:
+  pinned_at: "2026-12-01T18:29:01Z"
+  files:
+    - { path: docs/tasks/access-revoke/plan.md, md5: 6e6cd667530691def9c9b842be381084, bytes: 11016, mtime: "20:25:22" }
+    - { path: docs/tasks/access-revoke/contract.yaml, md5: 087a52513ce8e8f6b4120c8e6f5781dc, bytes: 4761, mtime: "20:24:45" }
+    - { path: docs/tasks/access-revoke/probe.md, md5: ffd325efe711005aa2e81a4e01df506a, bytes: 2802, mtime: "20:19:55" }
+    - { path: docs/tasks/security-posture/plan.md, md5: 513c8fc97421eb3fb495d5afb0372b0c, bytes: 9775, mtime: "20:25:50" }
+  churn: >
+    The task's own artifacts were rewritten four times inside rounds 3-4 while
+    reviewers were reading them: plan.md 64759d91 (read by me at 20:04) ->
+    e06c22fc -> 90e19d4c (20:13) -> 6e6cd667 (20:25, a 19315 -> 11016 byte
+    rewrite to "v1: the credential only"); contract.yaml cac2730 -> 7dc2704d
+    (20:10) -> 087a5251 (20:24, "round-6"); security-posture 35ab4037 ->
+    513c8fc9. design.round4 declared itself stale on the first of these. Every
+    finding below is pinned to the four md5s above, re-read in full at
+    20:26:35 (plan) and 20:25:22 (contract); if either file's md5 differs from
+    this block, re-dispatch rather than reading the line numbers as current.
+    Note also that my first read of the pair (20:04) was the pre-20:10 bytes,
+    which contained a Stop-the-tunnel requirement that no longer exists.
+
+counts:
+  round2_open: 14
+  closed_this_round: 9
+  round2_still_open: 5 # R2-04 (Major), R-13, R-14, R-16, R-17
+  new: { blockers: 0, majors: 2, minors: 4 }
+  open_by_severity: { blockers: 0, majors: 3, minors: 8 }
+  open_total: 11
+
+summary: >
+  The scope cut is the right call and it removed every blocker. Dropping the
+  tunnel Stop because `probe.md` shows `--revoke` colliding with the app's own
+  helper lock (exit 3) and leaving the identity in place is exactly the "do not
+  ship a lie" decision the panel was asking for, and it deletes the two things
+  the plan could not build: the async bridge and the identity verification. Nine
+  of fourteen round-2 findings are closed, and three of the four things I would
+  have failed this on at 20:04 (`wait_ready` still POSTing, "Bring it back"
+  publishing nothing, the `tunnel.log` sink with no secret carrier) are gone.
+  Three Majors remain, none of them architectural. (1) The bare `/mcp` route is
+  still bound once from an `armed` snapshot taken at `router()` build time and
+  its handler has no `State`, so contract acceptance (contract.yaml:32, "no
+  secret + public URL refuses") is false for the bare route and §6a:121-122's
+  "including hits on the bare `/mcp` route while armed" cannot happen — the
+  plan even lists the snapshot as a known fact (§1:15) without changing it.
+  (2) REQ-06's session-title clause still sends the builder to
+  `crates/bionichat/src/state.rs`, where `pub(super)` helpers in the core crate
+  are unreachable; the real sink is `sessions.rs:170`, redaction must happen
+  before the 60-char truncation, and `hub/sessions.rs` is missing from §8.
+  (3) R2-04 survives: the live block proves everything on `127.0.0.1` and never
+  curls the *copied* URL, which is the first clause of contract.yaml:38. Eight
+  minors, four of them carried from round 2 untouched.
+
+closed:
+  - id: R2-01
+    how: >
+      §4:71 changes the method as well as the target: "`wait_ready` target
+      `format!("{}/healthz", …)` and **`.get()` instead of `.post()`** (a POST to
+      a get route answers 405, which stalls 60 s and kills the helper)". Verified
+      against the code: the loop posts at tunnel.rs:369, the failure path calls
+      `self.stop().await` at :301, and `health` is a `get` route (§4:70).
+    evidence: "plan.md:71; tunnel.rs:358-385, 293-303; mod.rs:100"
+  - id: R2-02
+    how: >
+      Closed by scope, not by the bridge: v1 has no long async call in a press
+      handler. `rotate_secret` (§3:49, §3:52-53) is synchronous — `std::sync`
+      locks plus one blocking 40-byte write — so it is callable from
+      `on_press(Fn(&mut S))` directly, and §4:75 says so: "No `TUNNEL` static and
+      no async bridge in v1: rotation is synchronous." The Stop path that needed
+      a runtime handle is P1. The round-2 objection (no async bridge exists) is
+      therefore moot rather than answered, which is acceptable because nothing in
+      v1 awaits.
+    evidence: "plan.md:49-53, 75; rune .. /crates/rune/src/el/handlers.rs:6-14 (sync, Rc-bound)"
+  - id: R2-03
+    how: >
+      Closed by scope, with the reason recorded instead of a guess: §5:83-87,
+      "`TunnelManager::revoke()` runs the helper without `--port`, so the child
+      takes the default 8789 lock, which the app's own helper holds; the probe's
+      revoke exited 3 and its identity … survived". `probe.md:§2` proves the
+      collision (`tools/tunnel/src/main.rs:32` default 8787, `:76` binds
+      port+2=8789; `tunnel.rs:189-196` passes no `--port`), and `probe.md:§1`
+      records the run that exited 0 while leaving `certificate.pem`. "Bring it
+      back" no longer exists, so the missing republish is gone with it.
+    evidence: "plan.md:83-87; probe.md:§1-§2; tools/tunnel/src/main.rs:32,76; tunnel.rs:189-196"
+  - id: R2-05
+    how: >
+      §8:153-155 names the test files: `access/tests.rs`, `hub/tests/access.rs`
+      (router over a real listener + image 404 after rotate), `hub/tests
+      /redaction.rs`, `hub/tests/probe.rs`, `hub/tests/counter.rs`.
+    evidence: "plan.md:153-155"
+    residual: "R3-01 (probe.rs cannot call a private fn), R3-02 (hub/tests/mod.rs not in Changed)."
+  - id: R2-06
+    how: >
+      The contradiction is gone: §2:40 says `load(dir)` never fails and §4:67 no
+      longer shows a `?` — "load `Access`, `attach_access_store(...)`, `let hub =
+      hub.with_token(access.secret)` before `serve()`". Matches `prepare`'s shape
+      (app.rs:112-152, where every other attach is an infallible `&Arc<Self>`
+      call).
+    evidence: "plan.md:40, 67; app.rs:135-151"
+  - id: R2-07
+    how: >
+      Deleted with the reason: §6:103 "Not sinks: `tunnel.log` (no secret reaches
+      it)". Verified — tunnel.rs:139-150 writes only the profile, the URL and
+      error text, and the helper prints `https://{hostname}` and the local port
+      (tools/tunnel/src/main.rs:124,133). No carrier for a secret.
+    evidence: "plan.md:103; tunnel.rs:139-150; tools/tunnel/src/main.rs:124,133"
+  - id: R2-08
+    how: >
+      `public_base()` is gone: §3:60 is `let Some(expected) = guard.as_deref()
+      else { return self.public_url().is_none(); };`, matching the crate's
+      `public_url()` (publish.rs:113-118). The unstated `/healthz` rationale is
+      replaced by a testable clause, contract.yaml:32.
+    evidence: "plan.md:57-61; publish.rs:113-118; contract.yaml:32"
+  - id: R2-09
+    how: >
+      §6a:123-125 gives the row its fields from the real type — `server: "hub"`,
+      `tool: "link"`, `status: "error"`, `duration_ms: 0`,
+      `result: Some("<N> requests with a dead secret since <HH:MM>")` — against
+      `hub/activity.rs:33-47`, which is the exact key set `ActivityEntry` has
+      (activity.rs:31-43). No schema change needed. A test file is named
+      (`hub/tests/counter.rs`, §8:155).
+    evidence: "plan.md:123-125; hub/activity.rs:31-47"
+    residual: "R3-03 (no injectable clock, no flush seam), M-01 (the bare-route half of the claim)."
+  - id: R2-10
+    how: >
+      §4:72 now says "both appended to the repaint stamp built in
+      `crates/bionichat/src/main.rs`", and the window row carries only the two
+      fields. The stamp is the `format!` join in the feed loop (main.rs:96-119,
+      with `link.as_deref()` at :111) — the right file this time.
+    evidence: "plan.md:72; crates/bionichat/src/main.rs:96-119"
+
+open:
+  - id: M-01
+    severity: Major
+    where: "plan.md §1:15, §4:69, §6a:121-122 vs contract.yaml:32; hub/mod.rs:344-362; hub/http.rs:55-57"
+    problem: >
+      The plan states the defect as a fact and then builds on top of it. §1:15:
+      "router built once from an `armed` snapshot". §4:69 still says
+      "`router(self: &Arc<Self>)` (current 349-365 body)" — so the snapshot moves
+      into `router()` and stays a snapshot of `token.is_some()` at build time
+      (mod.rs:344-348). When armed, bare `/mcp` is bound to `post(http::not_found)`
+      (mod.rs:359) whose handler takes **no arguments** (http.rs:55-57), so it
+      cannot count and cannot consult `public_url`. Two things break:
+      (a) contract.yaml:32 — "no secret + public URL refuses": with the hub
+      unarmed the router binds the **open** `post_mcp` (mod.rs:361), and §3:57-61
+      only changes `token_matches`, which that route never calls. Bare `/mcp`
+      therefore answers 200 while a public URL is set, which is the fail-open
+      REQ-01 forbids.
+      (b) §6a:121-122 — "Incremented by every request that fails `token_matches`,
+      including hits on the bare `/mcp` route while armed": while armed, a bare
+      `/mcp` request reaches no handler that owns a counter, so that half of the
+      REQ-07 signal silently never fires.
+      (Neither is reachable in the shipped app, because `prepare` always arms;
+      the contract requires the property anyway, and the counter claim is simply
+      false as written.)
+    fix: >
+      Bind the bare route to one dynamic handler and delete the snapshot:
+      `.route("/mcp", post(http::post_mcp_bare))` where
+      `async fn post_mcp_bare(State(hub): State<Arc<Hub>>, headers: HeaderMap,
+      body: Bytes) -> Response` does `if hub.token().is_some() ||
+      hub.public_url().is_some() { hub.count_dead_secret(); return
+      not_found().await; } post_mcp(State(hub), headers, body).await`. Keep
+      `not_found()` argument-free for the guarded mismatch and the tombstoned-id
+      path (http.rs:50, :145). §4:69's row becomes "the `armed` snapshot at
+      mod.rs:344-348 is deleted; `/mcp` decides per request". Add both cases to
+      `hub/tests/access.rs`: armed → `/mcp` 404 and the counter advanced;
+      unarmed + `set_public_url(Some(..))` → `/mcp` 404 with `/healthz` 200.
+
+  - id: M-02
+    severity: Major
+    where: "plan.md §6:101 and §8:148 vs contract.yaml:25; hub/activity.rs:113; hub/sessions.rs:170-182"
+    problem: >
+      REQ-06 still requires that a session title never carries the secret
+      (contract.yaml:25), and §6:101 sends the builder to "title helper used from
+      `state.rs`". That is the window crate, and both redaction helpers are
+      `pub(super)` in `crates/bionichat-core/src/hub/request_log.rs` — `super` is
+      `hub`, so `crates/bionichat/src/state.rs` cannot call them, and the
+      window's `session_title` (state.rs:516-526) only formats a title the hub
+      already stored. The real sink is `Hub::note` → `Self::call_title`
+      (activity.rs:113 → sessions.rs:170-182), which stores the first line of
+      `command` / `path` / the first string argument, truncated to 60 chars.
+      Two things the plan must say and does not: `call_title` is an
+      **associated** fn (`fn call_title(tool, arguments)`, no `self`) so it cannot
+      fetch the token itself, and it **truncates first** — redacting the produced
+      title cannot match a 64-hex secret, so the acceptance test in §6:112 passes
+      while up to 40 of the 64 hex characters are persisted. `hub/sessions.rs` is
+      also absent from §8:148's Changed list, so REQ-06's title half has no
+      location a builder can act on.
+    fix: >
+      §6:101 becomes: "session title — `hub/sessions.rs:170` (`call_title`, called
+      from `activity.rs:113`): `note()` reads `self.token()` and
+      `call_title` takes it (`call_title(tool, arguments, secret:
+      Option<&str>)`), applying `redact_secret` to the selected argument **before**
+      the `.chars().take(60)` at sessions.rs:181; `hub/sessions.rs` is added to
+      §8." Add to `hub/tests/redaction.rs`: a call whose `path` argument is
+      `/s/<secret>/x` stores a title containing no occurrence of the 64-hex
+      secret and no prefix of it longer than 16 chars.
+
+  - id: R2-04
+    severity: Major
+    where: "plan.md §9:157-188 vs contract.yaml:38"
+    problem: >
+      The live block is much better (`set -e`, a `call()` helper, expected codes,
+      a real rotation, a leak scan) and it closes the old "unrunnable" complaint
+      for the local half. It still does not do the first thing contract.yaml:38
+      asks: "the copied URL answers 200". Copy hands the user the **tunnelled**
+      URL; §9:170-178 only ever calls `$BASE` (`http://127.0.0.1:8787`), so
+      nothing in the acceptance proves that the `/s/<secret>/mcp` path survives
+      the tunnel route (`@` -> `127.0.0.1:{port}`) — the one claim a connector
+      depends on, and the assumption §10.2 still lists as unverified.
+      Second, §9:184 scans `requests.jsonl`, but request logging is off unless
+      `BIONICHAT_LOG_REQUESTS=1` (app.rs:145-147), §9 no longer tells the operator
+      to set it, and `rg -lF` on a missing file exits 2 — `&& … || true` swallows
+      that, so the check passes without ever having captured a request.
+    fix: >
+      Add, before the rotation: "press Copy; the button writes the URL to
+      `/tmp/link.txt` (§7:137 says so); `URL=$(cat /tmp/link.txt)`" and then
+      `[ "$(call "$URL/s/$SECRET/mcp")" = 200 ] || { echo "FAIL copied URL";
+      exit 1; }`, plus `[ "$URL" != "$BASE" ] || { echo "FAIL not the tunnelled
+      URL"; exit 1; }` so a fallback to the local base cannot pass silently.
+      For the log: put `BIONICHAT_LOG_REQUESTS=1` in the restart line and precede
+      the scan with `test -s ~/.local/share/bionichat/requests.jsonl || { echo
+      NOLOG; exit 1; }`.
+
+  - id: R-13
+    severity: Minor
+    where: "plan.md §7:138"
+    problem: >
+      Narrowed but still unstated: the row reads "button + one line: connected
+      clients stop until they get the new URL. Irreversible." One press on an
+      action constraint line 43 calls irreversible, with no confirmation and no
+      sentence saying that is the decision. The existing precedent
+      (`delete_confirm`, state.rs:463) is neither followed nor rejected.
+    fix: >
+      Add to the row: "one press, no confirm — the warning line is the whole
+      guard", or restore `link_confirm: Option<LinkAction>`, reset after the press
+      and on leaving the page.
+
+  - id: R-14
+    severity: Minor
+    where: "plan.md §7:137 vs §4:72"
+    problem: >
+      The mask is now exact (last 4, never the length), but Reveal still has no
+      state: §4:72 adds `secret` and `wrong_secret` to `State`/`Polled` and
+      nothing else, and §7's state column says only `Polled.secret`. A toggle
+      that survives the 400 ms repaint needs a field.
+    fix: >
+      "Reveal is `State.link_revealed: bool`, default false, never persisted,
+      reset whenever `Polled.secret` differs from the previous tick"; add it to
+      §4:72 and to the `state/scenes.rs` fixture (fake secret, `false`).
+
+  - id: R-16
+    severity: Minor
+    where: "plan.md §7:137; crates/bionichat/src/settings/connection.rs:39-69"
+    problem: >
+      Copy's base is still unstated. "Copy disabled with 'no link' when there is
+      no secret" covers the no-secret case but not the common one: tunnel down,
+      secret present, `http://127.0.0.1:8787/s/<secret>/mcp` still working, and
+      `s.link` `None` (today `public_link` draws "off" and offers no button,
+      connection.rs:27-69).
+    fix: >
+      "Copy copies `{base}/s/{secret}/mcp` with `base = s.link.clone()
+      .unwrap_or_else(|| format!(\"http://127.0.0.1:{}\", s.port))`; the button
+      renders whenever `s.secret` is `Some`, and the Link row shows the masked
+      local URL with the word 'local' when `s.link` is `None`."
+
+  - id: R-17
+    severity: Minor
+    where: "plan.md §2:40"
+    problem: >
+      Unchanged: `load(dir)` still says "missing → mint+save". Two processes call
+      `prepare` (window main.rs:41, core main.rs:26, both app.rs:112-152). On a
+      first run both see no file, both mint, the second rename wins, and the loser
+      serves a secret its file no longer holds — every URL it printed dies at the
+      next launch. `create_new` in `write_atomic_private` protects the temp file,
+      not the claim on the target.
+    fix: >
+      "When the file is absent, claim it with
+      `OpenOptions::new().write(true).create_new(true).mode(0o600)` and write the
+      JSON into that fd; on `AlreadyExists` re-read and use that file's secret. An
+      existing file is only ever replaced by rotate."
+
+  - id: R3-01
+    severity: Minor
+    where: "plan.md §8:154 (`hub/tests/probe.rs`) vs crates/bionichat-core/src/tunnel.rs:358"
+    problem: >
+      `wait_ready` is a private inherent method on `TunnelManager` (tunnel.rs:358,
+      no `pub`), in a different module from `hub::tests`, so a test in
+      `hub/tests/probe.rs` cannot call it: that file will not compile, and the
+      obvious "fix" (making it `pub`) widens the crate API by accident. The
+      natural home already exists at tunnel.rs:398.
+    fix: >
+      Move it: "`crates/bionichat-core/src/tunnel.rs` `#[cfg(test)] mod tests` —
+      bind `TcpListener(("127.0.0.1", 0))`, serve `Router::new()
+      .route("/healthz", get(|| async { "ok" }))`, point `wait_ready` at
+      `format!("http://{addr}")`, assert `Ok(())` within 5 s; second case: a hub
+      armed with `with_token` behind the same router still returns `Ok(())`."
+      Drop `hub/tests/probe.rs` from §8.
+
+  - id: R3-02
+    severity: Minor
+    where: "plan.md §8:144-155"
+    problem: >
+      Four new test modules are named (`hub/tests/access.rs`, `redaction.rs`,
+      `probe.rs`, `counter.rs`) and
+      `crates/bionichat-core/src/hub/tests/mod.rs` is not in the Changed list.
+      Without its `mod` lines those files are never compiled, so the tests
+      silently do not run — the failure R2-05 was raised about.
+    fix: >
+      Add to §8 Changed: "`crates/bionichat-core/src/hub/tests/mod.rs` — `mod
+      access; mod counter; mod redaction;`" (minus `probe` per R3-01).
+
+  - id: R3-03
+    severity: Minor
+    where: "plan.md §3:45-53, §6a:117-126, §4:72"
+    problem: >
+      Three small holes the builder must fill to satisfy contract.yaml:37
+      ("counter writes one `hub/link` row per minute and keeps the count when the
+      write fails"): (a) there is no seam that lets a test reach the minute
+      window — `since: Instant` cannot be advanced, so the test needs either a
+      60 s sleep or a constant plus a direct field write; (b) nothing in §3
+      exposes the string the window puts in `Polled.wrong_secret` (§4:72 assumes
+      a getter that does not exist in the API list); (c) `rotate_secret` with
+      `access_store == None` (a `Hub` built without attach, which every
+      `Hub::new` test does) has no stated behaviour — minting without saving
+      would violate REQ-03 silently.
+    fix: >
+      Add to §6a: "`const WINDOW: Duration = Duration::from_secs(60);` and
+      `pub(super) fn flush_dead_secret(&self) -> Option<String>` — returns `None`
+      unless `count > 0 && since.elapsed() >= WINDOW`, builds the row through
+      `note()`, resets only when the append succeeded, and returns the formatted
+      text the poll assigns to `Polled.wrong_secret`." Add to §3: "`rotate_secret`
+      with no store attached returns `Err(\"no access store attached\")` and
+      changes nothing." Test in `hub/tests/counter.rs`: write the struct directly
+      with `since = Instant::now() - 61s`, `count = 2`, call the flush, assert one
+      row whose `result` contains "2 requests with a dead secret"; then repeat
+      with an unwritable `activity_store` and assert `count` is unchanged.
+
+  - id: R3-04
+    severity: Minor
+    where: "plan.md §3:55 and §3:57-61"
+    problem: >
+      The lock-order note is now wrong in the direction it claims not to be:
+      §3:55 says "`access_store` → `token` → `images`; no site holds them in
+      reverse", but the §3:57-61 snippet calls `self.public_url()` **while
+      holding the `token` guard**, which adds an edge `token → public_url` the
+      note does not mention. It is safe — nothing anywhere takes `token` while
+      holding `public_url` (`attach_icon`, publish.rs:74-103, and `publish_images`
+      :172-177 both clone out and drop — so there is no cycle) — but a builder
+      reasoning from §3:55 will think that call is impossible, and the next
+      person to add a `token` read inside `set_public_url` would create the
+      deadlock the note exists to prevent.
+    fix: >
+      §3:55 becomes: "Lock order: `access_store` → `token` → `images`, and
+      `token` → `public_url` (the `token_matches` fail-closed branch). Nothing
+      takes `token` while holding `public_url`; keep it that way — `set_public_url`
+      is a leaf."
+
+questions:
+  - id: Q1
+    q: "Each round-2 finding: closed or open, with the line."
+    a: >
+      Closed (9): R2-01 §4:71 (`.get()`); R2-02 §4:75 (no async call in v1 —
+      rotation is sync); R2-03 §5:83-87 (Stop moved to P1 with probe.md as the
+      reason); R2-05 §8:153-155; R2-06 §2:40 + §4:67 (no `?`); R2-07 §6:103;
+      R2-08 §3:60; R2-09 §6a:123-125; R2-10 §4:72.
+      Open (5): R2-04 §9:170-184 (Major, M-02 in the summary) — the copied URL is
+      never curled and the log scan can pass with logging off; R-13 §7:138;
+      R-14 §7:137 vs §4:72; R-16 §7:137; R-17 §2:40.
+      Two findings I raised against the 20:10-20:13 pair are also gone rather than
+      fixed: the Stop identity check (REQ-05, then a Blocker) and the "chmod'ed"
+      wording of REQ-02 — the contract now says "the rename replaces any older
+      0644 file whole" (contract.yaml:17), which matches §2:37-38 and the
+      measurement.
+  - id: Q2
+    q: "REQ-05's 'verify the identity file is gone': the exact path, and what the code does when DELETE fails."
+    a: >
+      REQ-05 no longer contains that clause: the new REQ-05 (contract.yaml:23) is
+      the New-link control only, and the tunnel Stop is non_goal line 11 ("P1"),
+      so the identity check is not in v1 and must not be built. For the P1 plan
+      that inherits it, the facts are: the identity is
+      `$XDG_DATA_HOME/opentunnel/<profile>/tunnel.json`, default
+      `~/.local/share/opentunnel/default/tunnel.json` (paths.rs:11-23 builds
+      `$XDG_DATA_HOME` or `$HOME/.local/share` + `/opentunnel` — it does **not**
+      use LOCALAPPDATA; profile dir at storage.rs:54-61; file at storage.rs:81;
+      profile from `BIONICHAT_TUNNEL_PROFILE` or "default", tunnel.rs:100-102).
+      On DELETE failure `Client::remove` returns `Err` at client.rs:190 and
+      never reaches `self.storage.remove(profile)` at :193, so the identity
+      survives by construction; the helper propagates it with `?`
+      (tools/tunnel/src/main.rs:110-117) and exits non-zero with "deleting the
+      tunnel on the server: …" on stderr, and `TunnelManager::revoke` maps a
+      non-zero exit to `TunnelInfo::failed` (tunnel.rs:211-217) whose
+      `public_url` is `None` (tunnel.rs:47-54) — so a caller that copies
+      `info.public_url` into `set_public_url` clears the host on a failed stop,
+      which is why probe.md:§3.2 says "only `off` clears". A provider 404 is
+      treated as success (client.rs:189) and the identity *is* removed, so 404
+      must not be reported as a failure. One correction probe.md:§3.3 makes to
+      any identity check I would have written: `Storage::remove` deletes the
+      whole profile dir (storage.rs:165-173), but a run can leave
+      `certificate.pem` behind (probe.md:§1), so the check is on `token` and
+      `private-key.pem`, not on the directory being empty. I confirmed the live
+      layout: `~/.local/share/opentunnel/default/` holds `tunnel.json`, `token`,
+      `private-key.pem`, `certificate.pem`, `chain.pem`.
+  - id: Q3
+    q: "The wrong-secret counter: reachable from both handlers without lock-order trouble, and does it fire on bare /mcp?"
+    a: >
+      Guarded handler: yes, one line before `not_found()` (http.rs:49-51). Bare
+      `/mcp` while armed: **no** — that route is `post(http::not_found)`
+      (mod.rs:359) and `not_found()` takes no `State` (http.rs:55-57), so there is
+      no `Hub` in scope to increment; `post_mcp` is not bound on that route while
+      armed. That is M-01, with the one-handler fix. Lock order is safe as long as
+      the guard is dropped before the row: the new `wrong_secret` edge is
+      `wrong_secret` → (`clients` → `activity_store` → `activity`, inside
+      `note()`, activity.rs:100-126) and nothing takes `wrong_secret` from any of
+      those. The other new edge (`token` → `public_url`, §3:57-61) is a leaf on
+      both sides — see R3-04.
+  - id: Q4
+    q: "tools/list policy filtering: where is the list built, and does it need a per-call policy read?"
+    a: >
+      Built by `Hub::tools_union` (hub/tools.rs:187-258) from `handle_rpc`'s
+      `"tools/list"` arm (mod.rs:321-324). It already re-reads the registry on
+      every call (`self.registry()` at tools.rs:188 -> `registry::load` at
+      mod.rs:229-231) and computes `policy::decision(...)` per tool at
+      tools.rs:243-244, emitting it as `"policy"` — so no new per-call read is
+      needed, and nothing in v1 requires one: the contract dropped REQ-09, the
+      plan's §11 now lists `tools/list` filtering as P1, and security-posture P1.5
+      explains why it cannot be half-built (filtering before `routes.insert` at
+      tools.rs:242 makes a denied tool unroutable, so `bash` answers `-32602`
+      instead of `-32001` while the briefing at mod.rs:266-278 promises the
+      latter). If it is re-added, the filter goes **after** `routes.insert` and
+      after the `raw`/`seen` count, and the briefing and `listChanged` move with
+      it.
+  - id: Q5
+    q: "clear_images, public_url, token, rotate_secret, start(port): do the names match the code exactly?"
+    a: >
+      `public_url` ✓ exists (`pub fn public_url(&self) -> Option<String>`,
+      publish.rs:113-118; `set_public_url` :105-110). `token` ✓ new getter, no
+      collision — the field is private (mod.rs:115) and `with_token` is its only
+      writer (publish.rs:42-48). `rotate_secret(self: &Arc<Self>) ->
+      Result<String, String>` ✓ new; the `&Arc` receiver is callable from
+      `HUB.get().unwrap()` because that yields `&Arc<Hub>` (state.rs:27) and
+      `app.rs` holds an owned `Arc<Hub>`. `clear_images` ✓ new and correctly
+      claimed absent today (mod.rs:108 is the ring, publish.rs:154-207 its only
+      reader/writer). `start(port)` ✓ `pub async fn start(&self, hub_port: u16)
+      -> TunnelInfo` (tunnel.rs:230) — no longer used by v1, correctly.
+      One name that is not in the code and not in §3: the getter §4:72 assumes
+      for `Polled.wrong_secret` (R3-03).
+  - id: Q6
+    q: "Every acceptance bullet: backed by a named test or a command that can run?"
+    a: >
+      contract.yaml:31 router → `hub/tests/access.rs` ✓ (needs the `mod` line,
+      R3-02). :32 no-secret + public URL → **not testable as planned**, the bare
+      half (M-01). :33 storage/mode/corrupt → `access/tests.rs` ✓. :34 rotate
+      clears images → `hub/tests/access.rs` ("image 404 after rotate") ✓. :35
+      failing store → "rotate ordering" in `access/tests.rs` ✓ but a `Hub` is
+      needed, so it belongs in `hub/tests/access.rs`. :36 redaction incl. title →
+      `hub/tests/redaction.rs` ✓ except the title half, which points at the wrong
+      file (M-02). :37 counter → `hub/tests/counter.rs` named ✓ but has no seam
+      for the minute window (R3-03). :38 live → `set -e` block with expected
+      codes ✓ for the local half; the copied URL and the log scan are not
+      (R2-04). "tunnel test: wait_ready" (from round 2's list) → named in a file
+      that cannot compile (R3-01). :39 cargo test/clippy/build → §9:161-164 ✓
+      runnable.
+  - id: Q7
+    q: "What must a builder still invent?"
+    a: >
+      (1) the dynamic bare-`/mcp` handler, the snapshot removal, and the counter's
+      call site there (M-01); (2) the title sink: file, parameter, and
+      redact-before-truncate (M-02); (3) how Copy exports the URL and how the
+      request log is turned on for the scan (R2-04); (4) the counter's flush seam,
+      its window constant, and `rotate_secret` with no store (R3-03); (5) the
+      `mod` lines for four test modules (R3-02); (6) `wait_ready`'s test home
+      (R3-01); (7) the Reveal state field (R-14), Copy's local base (R-16), the
+      one-press decision (R-13), and the first-run claim on `access.json` (R-17).
+      Everything else — signatures, file list, test names, the live commands —
+      is now specific enough to build without judgement.
+
+probes:
+  - cmd: "python3: 0644 target, O_EXCL 0600 temp, rename, stat — umask 022 and 002"
+    exit: 0
+    result: "mode after rename: 0o600 both — §2:37-38 and contract.yaml:17 hold; no set_permissions needed."
+  - cmd: "grep -n 'let armed\\|async fn post_mcp\\|fn not_found' crates/bionichat-core/src/hub/{mod,http}.rs"
+    exit: 0
+    result: "mod.rs:344-348 armed snapshot; mod.rs:359 post(not_found); http.rs:55 not_found() with no State — M-01."
+  - cmd: "read crates/bionichat-core/src/hub/{sessions,activity}.rs; request_log.rs"
+    exit: 0
+    result: "sessions.rs:170 call_title(tool, arguments) has no self and truncates at :181; called from activity.rs:113; redaction helpers are pub(super) in hub/request_log.rs — M-02."
+  - cmd: "read vendor/opentunnel/src/{client,storage,paths}.rs; ls ~/.local/share/opentunnel/default"
+    exit: 0
+    result: "client.rs:186-194 Err before storage.remove; storage.rs:165-173 remove_dir_all; paths.rs:11-23 XDG data dir; live profile holds tunnel.json, token, private-key.pem, certificate.pem, chain.pem — Q2."
+  - cmd: "read rune @4918969 crates/rune/src/el/{handlers,tx}.rs"
+    exit: 0
+    result: "on_press(Fn(&mut S)) / on_press_tx(Fn(&mut S, &mut Tx)) only, Rc-bound and sync; Tx has wake_after/request_poll/clock, no spawn — rotation must be synchronous, which §4:75 now says."
+  - cmd: "md5sum plan.md contract.yaml probe.md ../security-posture/plan.md"
+    exit: 0
+    result: "plan 6e6cd667 (11016 B, 20:25:22), contract 087a5251 (20:24:45), probe ffd325ef, posture 513c8fc9 — the four md5s this round is pinned to."

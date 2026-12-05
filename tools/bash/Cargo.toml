@@ -1,6 +1,6 @@
 [package]
 name = "bash"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 [dependencies]
@@ -11,3 +11,6 @@ tokio = { workspace = true }
 [lib]
 name = "bash"
 path = "src/lib.rs"
+
+[lints]
+workspace = true

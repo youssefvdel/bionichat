@@ -1,0 +1,97 @@
+reviewer: sources
+round: 6
+verdict: stale
+audited_at: "2026-12-01T20:26:51+02:00"
+documents:
+  - docs/tasks/access-revoke/plan.md
+  - docs/tasks/access-revoke/contract.yaml
+  - docs/tasks/security-posture/plan.md
+previous: docs/tasks/access-revoke/review/sources.round5.yaml
+
+md5:
+  docs/tasks/access-revoke/plan.md: 6e6cd667530691def9c9b842be381084   # expected 6e6cd667530691def9c9b842be381084 -> MATCH
+  docs/tasks/access-revoke/contract.yaml: 087a52513ce8e8f6b4120c8e6f5781dc   # expected 087a52513ce8e8f6b4120c8e6f5781dc -> MATCH
+  docs/tasks/security-posture/plan.md: 513c8fc97421eb3fb495d5afb0372b0c   # expected 9c195c6a0742ec67cd77fe7fbbfc558f -> MISMATCH
+  frozen: false
+
+stale:
+  why: |
+    `md5sum` on the three frozen files, run twice this session (20:26:35 and 20:26:51), exit 0
+    both times, identical output both times:
+      6e6cd667530691def9c9b842be381084  docs/tasks/access-revoke/plan.md
+      087a52513ce8e8f6b4120c8e6f5781dc  docs/tasks/access-revoke/contract.yaml
+      513c8fc97421eb3fb495d5afb0372b0c  docs/tasks/security-posture/plan.md
+    The first two match the round-6 freeze exactly. The third does not: expected
+    9c195c6a0742ec67cd77fe7fbbfc558f, measured 513c8fc97421eb3fb495d5afb0372b0c.
+    The expected value matches no `docs/tasks/*/plan.md` on this box:
+      md5sum docs/tasks/*/plan.md ->
+        6e6cd667530691def9c9b842be381084  docs/tasks/access-revoke/plan.md
+        513c8fc97421eb3fb495d5afb0372b0c  docs/tasks/security-posture/plan.md
+        3bef905b9cc6dc7b6bd2317b99b42dde  docs/tasks/settings-tab/plan.md
+    mtimes (stat, +0200):
+      contract.yaml            20:24:45  4761 bytes
+      access-revoke/plan.md    20:25:22  11016 bytes
+      security-posture/plan.md 20:25:50  9775 bytes
+    security-posture/plan.md was written 5th in that sequence and 61 s before this audit
+    started, i.e. the file moved after the freeze hashes were taken. It also differs from the
+    round-5 value of the same path (round 5 measured 35ab4037d38c3029a1c7890ec5cd2d99), so this
+    is a second independent edit of that document, not a stale freeze copied forward.
+    `git log -- docs/tasks/security-posture/plan.md` returns nothing and
+    `git status --porcelain docs/tasks/` shows `?? docs/tasks/`, so the directory is untracked
+    and git holds no prior revision to diff against. The delta cannot be reconstructed here.
+  what_changed: |
+    Unverified, and deliberately not inferred. Because the directory is untracked there is no
+    stored copy of 9c195c6a0742ec67cd77fe7fbbfc558f to diff, and I did not read the current text
+    to guess which claims moved: reading it would let me answer "does it still say X" from the
+    wrong bytes, which is the exact failure the md5 gate exists to prevent.
+  action: |
+    Re-freeze `docs/tasks/security-posture/plan.md` after the edit settles, publish the three new
+    hashes, and re-run round 6. Audit items 1-10 are queued below and run on the next round.
+
+method: |
+  Hash gate first, as instructed: `md5sum` on all three frozen paths, twice, exit 0 both times.
+  Gate failed on one path, so by the round-6 instruction the audit stopped before item 1.
+  No repository file was edited by this session except this review file — which is the only
+  reason this round has an artifact instead of a chat line.
+
+findings:
+  - id: S6-01
+    severity: Blocker
+    status: open
+    claim: |
+      `docs/tasks/security-posture/plan.md` is the frozen text named by the round-6 freeze
+      (md5 9c195c6a0742ec67cd77fe7fbbfc558f).
+    checked_with: |
+      $ md5sum docs/tasks/access-revoke/plan.md docs/tasks/access-revoke/contract.yaml docs/tasks/security-posture/plan.md
+      6e6cd667530691def9c9b842be381084  docs/tasks/access-revoke/plan.md
+      087a52513ce8e8f6b4120c8e6f5781dc  docs/tasks/access-revoke/contract.yaml
+      513c8fc97421eb3fb495d5afb0372b0c  docs/tasks/security-posture/plan.md
+      exit=0   (re-run 16 s later, byte-identical output)
+      $ stat -c '%n  %y  %s bytes' docs/tasks/security-posture/plan.md
+      docs/tasks/security-posture/plan.md  2026-12-01 20:25:50.206993499 +0200  9775 bytes
+      $ md5sum docs/tasks/*/plan.md   -> 9c195c6a0742ec67cd77fe7fbbfc558f absent from the box
+    result: |
+      FAIL. Measured 513c8fc97421eb3fb495d5afb0372b0c, not 9c195c6a0742ec67cd77fe7fbbfc558f.
+      The file was rewritten at 20:25:50, after the freeze, and differs again from its round-5
+      hash (35ab4037d38c3029a1c7890ec5cd2d99). Every finding in this review's items 1, 2, 5, 8
+      that would touch security-posture would be authored against bytes nobody approved.
+
+  - id: S6-02
+    severity: Info
+    status: blocked
+    claim: "audit items 1-10 (fact/wiring/§6 references, request_log.rs, hub/activity.rs:33-47, hub/mod.rs:350 + hub/http.rs:43-57 + mod.rs:344-362, tunnel.rs:358-371, getrandom 0.2 + mode(0o600), probe.md's two claims, the 150-test figure and Decision variants, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`)"
+    checked_with: "not run — the round-6 gate instruction is 'reply stale and stop'"
+    result: |
+      Not executed. Listed so the next round has no ambiguity about coverage: none of these ten
+      were touched this session and none of round 5's verdicts were re-confirmed against the
+      current bytes of security-posture/plan.md.
+
+closed: []
+open:
+  - S6-01
+  - S6-02
+
+verdict_note: |
+  The access-revoke pair is genuinely frozen and matches (6e6cd6…, 087a52…). One of the three
+  documents in scope is not. A round that audits two frozen documents and one moving one cannot
+  close a blocker on the moving one, so the round is stale rather than partially valid.

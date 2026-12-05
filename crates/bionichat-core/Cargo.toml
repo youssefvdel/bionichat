@@ -1,6 +1,6 @@
 [package]
 name = "bionichat-core"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-or-later"
@@ -9,11 +9,40 @@ publish = false
 [dependencies]
 axum = "0.8"
 base64 = "0.22"
+getrandom = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 which = "8"
+
+# The tunnel runs in this process: one executable, no helper to keep in
+# version, and no orphan left holding the identity when the window closes.
+opentunnel = { path = "../../vendor/opentunnel" }
 log = "0.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+http.workspace = true
 rmcp = { workspace = true }
 chrono = { workspace = true }
+# Already in Cargo.lock at 0.10.9 (a transitive dependency of the workspace),
+# so this adds no new build. Token hashing and PKCE S256 only.
+sha2 = "0.10"
+
+# Update trust: verify-only Ed25519 over the release manifest. The signature is
+# what stops a CDN compromise from installing an attacker's build; sha256 alone
+# would ship an attacker's hash with it.
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
+# The machine an agent is running on: OS, memory, uptime and every disk.
+sysinfo = "0.40"
+# Release archives.
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# The one Windows-safe way to replace a running executable.
+self-replace = "1.5"
+
+# The built-in MCP server, run in-process by `bionichat --mcp-core`. Same
+# workspace crates the standalone `core` binary used; the binary is now a shim.
+bash = { path = "../../tools/bash" }
+fs = { path = "../../tools/fs" }
+skill = { path = "../../tools/skill" }
+
+[lints]
+workspace = true

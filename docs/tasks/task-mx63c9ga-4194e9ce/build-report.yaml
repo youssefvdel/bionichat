@@ -1,0 +1,34 @@
+task: task-mx63c9ga-4194e9ce
+status: done
+summary: Docs-only OAuth 2.1 architecture for the Bionichat MCP hub; zero code changed, cargo test --workspace passes.
+files:
+- docs/tasks/oauth/architecture.md
+steps:
+- id: draft-architecture
+  result: pass
+- id: acceptance-greps
+  result: pass
+- id: workspace-tests
+  result: pass
+checks:
+- id: file-exists
+  cmd: test -f docs/tasks/oauth/architecture.md
+  exit: 0
+  result: pass
+- id: authorization-header
+  cmd: grep -q Authorization docs/tasks/oauth/architecture.md
+  exit: 0
+  result: pass
+- id: revoke-defined
+  cmd: grep -q -i revoke docs/tasks/oauth/architecture.md
+  exit: 0
+  result: pass
+- id: chatgpt-flow
+  cmd: grep -q -i ChatGPT docs/tasks/oauth/architecture.md
+  exit: 0
+  result: pass
+- id: workspace-tests
+  cmd: cargo test --workspace
+  exit: 0
+  result: pass
+not_run: []

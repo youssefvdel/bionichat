@@ -1,0 +1,391 @@
+reviewer: readiness
+round: 7
+round_kind: implementation-readiness (final round) — v1 scope is the credential only
+verdict: stale
+
+md5:
+  expected:
+    plan: 74c9306de9572ff418e2bf1c92894c63
+    contract: 54de6feefefbc4ed001c979637569435
+    security_posture: 513c8fc97421eb3fb495d5afb0372b0c
+  observed_first_check:      # 2026-12-01T18:36:44Z — all three matched, review started
+    plan: 74c9306de9572ff418e2bf1c92894c63
+    contract: 54de6feefefbc4ed001c979637569435
+    security_posture: 513c8fc97421eb3fb495d5afb0372b0c
+  observed_mid_check:        # 2026-12-01T18:48:53Z — still matched
+    plan: 74c9306de9572ff418e2bf1c92894c63
+    contract: 54de6feefefbc4ed001c979637569435
+    security_posture: 513c8fc97421eb3fb495d5afb0372b0c
+  observed_last_check:       # 2026-12-01T18:52:25Z — all three differ
+    plan: b686e14ab834fbcb183cb60abfcee929
+    contract: f395450030e48e568e03d76d5530e224
+    security_posture: 6c7d60aac4c6f035f0580d73b6f5d3f7
+  mtimes:
+    plan: "2026-12-01 20:50:44"
+    contract: "2026-12-01 20:51:18"
+    probe: "2026-12-01 20:50:58"
+    security_posture: "2026-12-01 20:51:0x (moved, not read this round)"
+  line_counts:
+    plan: "222 -> 240"
+    contract: "57 -> 57"
+    probe: "56 -> 61"
+
+scope: >
+  Round 7 was read and measured entirely against plan.md 74c9306 (222 lines) and
+  contract.yaml 54de6fe. All three artifacts were then rewritten while the review ran.
+  No findings are filed against text that no longer exists; the six dispatch answers, which
+  are anchored in code and axum 0.8.9 rather than in plan prose, are carried forward, along
+  with a line-by-line ledger of which round-7 findings the new text closed and which it did
+  not. Every code fact below was measured or opened this session.
+
+closed:
+  - id: F1
+    status: closed
+    scope_note: "verified against plan.md 74c9306; the same lines are byte-identical in b686e14a (plan.md:75, §4)"
+    why: >
+      Out of v1 by scope: "No `TUNNEL` static and no async bridge in v1: rotation is
+      synchronous", and §3 `rotate_secret(self: &Arc<Self>)` is a sync fn. Nothing in the
+      plan spawns onto a runtime from a press handler, so the `Handle::current()`
+      placement question and its panic-off-runtime trap have no caller. Re-open with the
+      P1 tunnel-Stop plan.
+  - id: F2
+    status: closed
+    scope_note: "verified against plan.md 74c9306; §4's tunnel.rs row is unchanged in b686e14a (plan.md:71)"
+    why: >
+      The edit is correct against this box: tunnel.rs:363 `let target = format!("{public_url}/mcp");`,
+      :368-373 `.post(&target).header("content-type", "application/json").body(probe).send()`,
+      success at :375 `response.status().is_success()`. `.get()` exists at
+      `~/.cargo/registry/src/*/reqwest-0.13.5/src/async_impl/client.rs:2539
+      pub fn get<U: IntoUrl>(&self, url: U) -> RequestBuilder` (opened this session), and
+      Cargo.lock pins reqwest for the workspace. A POST to the new get-route would answer
+      405, which is why `.get()` is required, not cosmetic.
+  - id: F3
+    status: closed
+    scope_note: "verified against plan.md 74c9306; §3's lock order is unchanged in b686e14a (plan.md:55)"
+    why: >
+      `access_store -> token -> images` has no cycle, re-read in source. `token_matches`
+      adds token->public_url (publish.rs:52-69, and the plan's fail-closed line returns
+      `self.public_url().is_none()` with the token guard alive); `publish_images` adds
+      images->public_url (publish.rs:154-176); `set_public_url`/`public_url`/`attach_icon`
+      take public_url alone (publish.rs:74-118); `with_token` takes token alone
+      (publish.rs:42-48). public_url is a sink — no site locks token while holding it.
+      The plan's "clone the PathBuf out of access_store" note keeps the disk write off a
+      two-lock window; my compile probe used exactly that shape.
+  - id: F4a
+    status: closed
+    scope_note: "verified against plan.md 74c9306; §4's mod.rs row is unchanged in b686e14a (plan.md:69-70)"
+    why: >
+      The "cannot count in the bare route" half is fixed by deleting the build-time
+      snapshot (hub/mod.rs:344-348) and counting in `post_mcp_bare`. Measured on axum
+      0.8.9 (/tmp/opencode/axumprobe2): bare `/mcp` while armed -> 404 and count 0->1;
+      `/s/wrong/mcp` -> 404, +1; empty segment -> 404, +1; `/s/<64-hex>/mcp` -> 200;
+      `/healthz` -> 200 "ok". The flush-driver half was NOT closed in 74c9306 (see
+      R7-M1 in carry_forward).
+  - id: F8
+    status: closed
+    scope_note: "verified against plan.md 74c9306 §5; unchanged in b686e14a (plan.md:83-87)"
+    why: >
+      Nothing in v1 needs the identity observable: the tunnel Stop is P1 (plan §5,
+      contract non_goals), and v1's REQ-05 is the card text plus the old path 404ing on the
+      next request — a core test over a real listener, not a filesystem observation of
+      `~/.local/share/opentunnel/`. Re-open with the Stop plan, where probe.md §3 applies.
+
+open: []
+
+findings: []
+
+stale_detail: >
+  The freeze held for two checks (18:36:44Z and 18:48:53Z) covering the whole read and
+  measurement phase. It broke at 18:52:25Z: plan.md 222 -> 240 lines (74c9306 ->
+  b686e14a), contract.yaml content changed at the same line count (54de6fe -> f395450),
+  probe.md 56 -> 61 lines, security-posture/plan.md moved too. Because every finding in a
+  readiness round is a file:line in these documents, delivering R7-B1..R7-m6 as open
+  findings would point at text that no longer exists — the same false evidence
+  readiness.round5 refused. The old plan's §1-§5, §7 and §8 line numbers survive verbatim
+  in the new file (checked: :45-55, :69-75, :83-87, :159-166); §6 and §6a were rewritten
+  and §9 was rewritten outright, so exactly the sections where three Blockers lived moved.
+
+action_needed: >
+  Freeze the three files (no writer during a review round), publish the md5s with the
+  dispatch, and run round 8 against b686e14a. Do not re-derive the six answers below: they
+  are code- and compiler-anchored and cost this round a full compile cycle. Do re-anchor
+  the ledger below to the new §-numbers, and note that §9 and §6/§6a were replaced, so
+  R7-B2, R7-B3 and part of R7-M1 must be re-judged against the new text rather than
+  assumed open.
+
+carry_forward:
+  note: >
+    Part 1 is measured this session and version-anchored (axum 0.8.9 = Cargo.lock:453-456,
+    a source file, a compiler run) — still valid whatever the plan says. Part 2 is a
+    read-once comparison of the new plan against the round-7 findings; it is a map for
+    round 8, not a verdict, and each item is cheap to confirm.
+
+  part_1_answers:
+
+    - id: A1
+      question: "Q1 — does axum 0.8.9 accept `post_mcp_bare(State(hub), headers, body)`, and can it call `post_mcp(State(hub), headers, body)` by value?"
+      answer: "Yes, both. Proven by compiling and running the plan's exact shape."
+      evidence: >
+        /tmp/opencode/axumprobe2, `cargo build --offline` then `cargo run --offline`,
+        both exit 0, against axum 0.8.9:
+          pub(super) async fn post_mcp_bare(
+              State(hub): State<std::sync::Arc<Hub>>,
+              headers: HeaderMap,
+              body: Bytes,
+          ) -> Response {
+              if hub.token().is_some() || hub.public_url().is_some() {
+                  hub.count_dead_secret();
+                  return not_found().await;
+              }
+              post_mcp(State(hub), headers, body).await
+          }
+        `State` and `HeaderMap` implement `FromRequestParts`; `Bytes` implements
+        `FromRequest` and is last, which is the only ordering rule axum 0.8 enforces.
+        Not a new shape for this repo either: hub/http.rs:43-52 already declares
+        `post_mcp_guarded(State(hub), Path(token), headers: HeaderMap, body: Bytes)` and
+        already calls `post_mcp(State(hub), headers, body).await` by value, and the
+        workspace compiles today. `hub.token()` returns an owned Option, so the borrow
+        ends before the move — no clone needed.
+
+    - id: A2
+      question: "Q2 — `router(self: &Arc<Self>)` + `axum::serve(listener, router)`: exact signature, and the `.with_state` question?"
+      answer: "Correct as written; `.with_state` is mandatory and the return-type annotation makes forgetting it a compile error."
+      evidence: >
+        Compiled verbatim:
+          pub fn router(self: &Arc<Self>) -> Router { ... app.with_state(self.clone()) }
+          pub fn serve(self: Arc<Self>) -> Router { self.router() }      // &Arc<Self> autoref: ok
+          fn takes_unit_router(_: axum::Router<()>) {}
+          takes_unit_router(hub.router());
+        printed "Router<()> accepted by axum::serve signature: ok", and the served routes
+        answered as expected. `axum::serve` requires `Router<()>`, i.e. state applied;
+        `hub/mod.rs:363-366` does exactly this today (`.with_state(self)` then
+        `axum::serve(listener, app)`). Because plan §4 annotates `-> axum::Router`, a
+        builder who drops `.with_state(self.clone())` gets a type error at the annotation
+        instead of a silently unstateful router — the annotation is a sufficient contract.
+
+    - id: A3
+      question: "Q3 — where does the once-a-minute flush run, and does it hold `token` while taking `wrong_secret`?"
+      answer: "No deadlock in the shape the old plan specified; the driver was the open defect (see L3)."
+      deadlock: >
+        `token()` is a clone-out accessor (`pub fn token(&self) -> Option<String>`), so
+        `if hub.token().is_some() || hub.public_url().is_some() { hub.count_dead_secret() }`
+        drops the token guard at the end of the expression and then takes `wrong_secret`.
+        The one place two locks are held together is `token_matches` (token ->
+        public_url), which F3 shows has no inverse edge. So: no cycle, provided the
+        accessor stays a clone-out fn and `wrong_secret` is never taken inside a token
+        guard. Verified by running, not by reading: probe incremented the counter from
+        both handlers, printed 3, no hang.
+      driver: >
+        Not answerable from the old text — `grep -n -i 'minute|flush|tick|driver|interval'
+        plan.md` returned line 124 only. The tree's only tick is the window's 400 ms loop
+        (crates/bionichat/src/main.rs:87-134, `tokio::time::sleep(400ms)` then
+        `let polled = crate::state::Polled { ... }`), which is inside the window binary;
+        `crates/bionichat-core/src/main.rs` has no loop at all (prepare -> println ->
+        serve). A poll-driven flush therefore never runs under `bionichat-core --port`.
+
+    - id: A4
+      question: "Q4 — is `redact_secret` visible in `call_title` (`pub(super)` scope)?"
+      answer: "Yes. `pub(super)` in `hub/http.rs` is `pub(in crate::hub)`, visible in `hub` and every child, `hub::sessions` included. Not the blocker."
+      evidence: >
+        Compiled a sibling-module call: `pub(super) fn redact_secret(...)` in `hub::http`,
+        `use super::http::redact_secret;` in `hub::sessions` — no error, the title path ran.
+        The sink is real and located correctly: `pub(super) fn call_title` at
+        hub/sessions.rs:170-182, reached from activity.rs:113
+        `self.count_call(&sid, Self::call_title(call.tool, call.arguments));`.
+        The actual defect was the signature, not the visibility — `call_title` is an
+        associated fn with no receiver, so it has no way to read the token (R7-m2 /
+        ledger L9). The new plan solves it better than my fix, by redacting in `note`.
+
+    - id: A5
+      question: "Q5 — evidence coverage: every §8 file, every acceptance bullet mapped."
+      measured_this_session: >
+        The 0600 claim in §2 is true on this box: a 20-line rustc probe that writes
+        access.json 0644, then `OpenOptions::new().write(true).create_new(true).mode(0o600)`
+        on access.tmp, sync_all, rename over the target, printed
+        "mode after rename over 0644: 600 nlink=1" under umask 002, 022 and 077. Nothing
+        fallible after the rename; the old 0644 inode is replaced whole.
+        Route reality on axum 0.8.9 (the repo's lock version): an empty path segment IS
+        routed — `/s//mcp` reaches the handler with `token = ""` (probe printed
+        `token=`). Unarmed that is 200, because `token_matches` returns true when no
+        secret is set (publish.rs:57-59); armed it is 404 on the length check. So
+        acceptance bullet 1's `/s//mcp -> 404` case is satisfiable only against an armed
+        hub — a fixture detail worth one clause, or the builder will "fix" the assertion.
+        `tower 0.5.3` is already in Cargo.lock:5112-5114 and is not a direct dep of any
+        crate (`grep -n tower crates/*/Cargo.toml Cargo.toml` -> nothing), so the
+        contract's dev-dependency allowance is honest and adds no lock entry.
+      unlinked_test_files_measured: >
+        A file under `src/` that no `mod` declares is invisible to the compiler even if it
+        is syntactically invalid: a scratch lib crate with `src/t/orphan.rs` containing
+        `fn main( {` and `&&&` ran `cargo test` green, "running 0 tests", exit 0. This is
+        why the missing `mod` lines are a false-evidence defect, not style
+        (crates/bionichat-core/src/hub/tests/mod.rs:19-30 hand-declares 12 modules;
+        hub/mod.rs:24-25 declares only `#[cfg(test)] mod tests;`).
+      mapping_old_text:
+        "1 router -> hub/tests/access.rs; 2 fail-closed + healthz -> unnamed; 3 access store -> access/tests.rs; 4 image 404 after rotate -> assertion named, file not; 5 rotate + failing store -> implied only; 6 redaction -> hub/tests/redaction.rs; 7 counter -> hub/tests/counter.rs; 8 live -> §9; 9 cargo/clippy/build -> §9."
+
+    - id: A6
+      question: "Q6 — what must a builder still invent?"
+      answer: >
+        Against 74c9306: (1) the flush driver and the window's accessor for the count;
+        (2) a fallible append, because `note` returned `()`; (3) where the `/healthz` probe
+        test lives, because `wait_ready` is private; (4) `call_title`'s signature, because
+        it has no `self`; (5) which base URL Copy uses with no public URL; (6) which test
+        file owns bullets 2 and 4. Items 1, 2, 4, 5 are addressed in b686e14a; 3 and 6 are
+        not — see L2 and L10.
+
+  part_2_ledger_against_b686e14a:
+    note: >
+      Read once, line-by-line, after the freeze broke. Confirm before acting. "closed"
+      here means the new sentence covers the old finding, not that the new text is proven.
+    items:
+    - id: L1
+      carried: R7-B1 (Blocker)
+      status: still open
+      at: "plan.md:159-166 (§8, unchanged)"
+      why: >
+        §8 still omits `crates/bionichat-core/src/hub/tests/mod.rs`, still names the four
+        new files under `hub/tests/`, and still does not say `access.rs` opens with
+        `#[cfg(test)] mod tests;`. Same measured consequence: those files never compile.
+    - id: L2
+      carried: R7-M3 (Major)
+      status: still open
+      at: "plan.md:165-166"
+      why: >
+        §8 still puts the `/healthz` probe in `hub/tests/probe.rs`, and `wait_ready`
+        (tunnel.rs:358) is still private. Fix stays: put the test in tunnel.rs's own
+        `#[cfg(test)] mod tests` (tunnel.rs:398), where `TunnelManager::new(PathBuf)`
+        (tunnel.rs:131) is also reachable, or make `wait_ready` `pub(crate)` and say so.
+    - id: L3
+      carried: R7-M1 (Major)
+      status: narrowed, not closed
+      at: "plan.md:130-131"
+      why: >
+        New text: "**Owner:** `pub fn flush_wrong_secret(&self)` on `Hub`, the minute check
+        inside it, called from the app's existing poll tick and from nothing else. A core
+        test calls it directly." That names the owner and makes bullet 7 testable. The
+        residual: the poll tick is window-only (crates/bionichat/src/main.rs:87-134), so
+        `bionichat-core --port` never flushes and `activity.jsonl` from a headless run
+        never gets the row. Either accept that in one sentence ("headless has no page and
+        writes no counter row; the count is in-memory only") or drive it from a
+        `tokio::spawn` interval inside `serve()`.
+    - id: L4
+      carried: R7-B2 (Blocker)
+      status: closed in text
+      at: "plan.md:208-217"
+      why: >
+        The scan is now a `leak()` function that captures `code=$?` instead of testing
+        `$?` after a `set -e` abort, which is exactly the measured fix, and `set -euo
+        pipefail` is at :171. Re-measure anyway: `local` inside a function plus `"${@:2}"`
+        under `pipefail` is the kind of line that is right by inspection and wrong by
+        shellcheck.
+    - id: L5
+      carried: R7-B3 (Blocker)
+      status: closed in text, one new consequence
+      at: "plan.md:135-137"
+      why: >
+        "`append_activity`/`note` change to `-> Result<(), String>` ... `reported = count`
+        only on `Ok`; on `Err` the delta rides to the next tick." That is the fix. New
+        consequence to write down: `note` has five production callers, all discarding the
+        result — hub/tools.rs:401, :468, :482, :496, :534 — plus four in
+        hub/tests/store.rs. An ignored `Result` is `unused_must_use`, so
+        `cargo clippy --workspace --all-targets -- -D warnings` (acceptance bullet 9)
+        goes red unless §4 or §6a says how each call site handles it (`let _ =` with a
+        reason, or propagate). Name the five call sites and the tests, and add
+        `hub/activity.rs` to §8 — which §8 still omits (see L6).
+    - id: L6
+      carried: R7-M2 (Major)
+      status: still open, and now wider
+      at: "plan.md:159 vs plan.md:106 and :135"
+      why: >
+        §8's changed list is still `hub/{mod,http,publish,request_log}.rs`. The new §6
+        moves the title redaction to "**`Hub::note`, `hub/activity.rs:100-113`**" and §6a
+        changes `note`/`append_activity`'s signatures in the same file. A builder working
+        from §8 edits neither `hub/activity.rs` nor `hub/sessions.rs`. Fix: add both to
+        §8 — the redaction paragraph and the signature change now live there.
+    - id: L7
+      carried: R7-M4 (Major)
+      status: half closed
+      at: "plan.md:184-186"
+      why: >
+        The broken `pgrep -af 'bionichat' | rg -q BIONICHAT_LOG_REQUESTS` guard is gone
+        (it tested an environment variable against a command line — measured: for
+        `BIONICHAT_LOG_REQUESTS=1 sleep 30`, `/proc/<pid>/environ` matches and `pgrep -af`
+        does not). What replaces it is `[ -s "$STORE/requests.jsonl" ]`, which is a
+        non-empty file, not proof of capture this session: the file survives earlier runs,
+        and `/healthz` polling makes it non-empty within seconds with no MCP traffic. Fix
+        stays: count lines before and after one `call`, require growth, and `rg -q '"/mcp"'`.
+    - id: L8
+      carried: R7-m1 (Minor)
+      status: still open
+      at: "plan.md:133"
+      why: >
+        `duration_ms: 0` is still stated as the row's field, but `note` computes
+        `call.started.elapsed().as_millis()` (activity.rs:109) — 0 by luck, not by
+        construction. Say "pass `started: Instant::now()`" and assert `<= 1`.
+    - id: L9
+      carried: R7-m2 (Minor)
+      status: closed, differently and better
+      at: "plan.md:106"
+      why: >
+        The redaction moved from `call_title` (no receiver, no token in scope) to `note`,
+        before the entry is built, which covers the title transitively because `call_title`
+        derives from the same `arguments` at activity.rs:113. One lock note for the
+        builder: `note` runs before `count_call` takes `clients` (sessions.rs:185), so the
+        order stays token -> clients with no inverse — same conclusion as F3.
+    - id: L10
+      carried: R7-m3 (Minor)
+      status: half closed
+      at: "plan.md:164-166"
+      why: >
+        Bullet 4 is now named ("image 404 after rotate" in hub/tests/access.rs). Bullet 2
+        ("no secret + public URL refuses; `/healthz` answers 200") is still unassigned.
+    - id: L11
+      carried: R7-m4 (Minor)
+      status: unchanged
+      at: "probe.md:43"
+      why: >
+        probe.md moved (56 -> 61 lines) and §3 is still titled "What the plan must say
+        (pending round 5)" with the five P1 revoke/identity actions. It gained a useful
+        correction (the leftover `certificate.pem` is explained by the failed exit-3 run),
+        but a builder following the plan's "see `probe.md`" pointer still gets no signal
+        that §3 is not v1 work. Retitle it "P1 — not v1".
+    - id: L12
+      carried: R7-m5 (Minor)
+      status: closed
+      at: "plan.md:148"
+      why: >
+        "Copy copies `https://<public_url>/s/<secret>/mcp`; when `public_url` is `None`,
+        Copy is disabled and the row reads 'no public link'." That is a decision, stated.
+        §9:188's comment "built the way Copy builds it" now matches, since the check reads
+        the public URL from tunnel.log.
+    - id: L13
+      carried: R7-m6 (Minor)
+      status: still open
+      at: "plan.md:164-166"
+      why: >
+        Nothing says the router test arms the hub before the four cases, and `/s//mcp` is
+        200 on an unarmed hub (measured). One clause in §8 prevents a builder from
+        weakening the assertion to match a wrong fixture.
+    - id: L14
+      carried: none (new observation)
+      status: note
+      at: "plan.md:108, request_log.rs:19-25"
+      why: >
+        §6 says `SECRET_HEADERS` "gains `referer` and `origin`". The constant is
+        `[&str; 5]` with five entries, so the length literal becomes 7. Mechanically
+        obvious, but it is a source edit §8 does not list under request_log.rs — it does
+        list that file, so this is only a note.
+
+verdict_reason: >
+  Stale, not pass and not fail. The freeze was honest for the read and measurement phase
+  and broke 4 minutes before the write, at 20:50:44-20:51:18, moving all three documents —
+  the same failure readiness.round5 refused, for the same reason: findings anchored to
+  replaced text are false evidence. What survives the move is what was bought with
+  compiles, not prose: the extractor order and the by-value call, the `.with_state`
+  obligation, the missing lock cycle, the `pub(super)` reach, the 0600-after-rename result,
+  the unlinked-file result, and the empty-segment route reality are all still true of this
+  machine and this axum. The new plan closes three of my seven substantive findings
+  (B2, B3, M1-partial) and one of the minors properly, and it leaves the two that matter
+  most for evidence integrity: §8 still does not list `hub/tests/mod.rs`, so five of seven
+  core bullets would report passes that never compiled, and it still does not list
+  `hub/activity.rs` / `hub/sessions.rs`, now the exact files it rewrote §6 around.

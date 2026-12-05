@@ -1,0 +1,179 @@
+reviewer: design
+round: 1
+verdict: fail
+findings:
+  - id: D-01
+    severity: Blocker
+    where: docs/tasks/access-revoke/plan.md §5 (lines 67-75); contract.yaml REQ-07 (line 27) and acceptance line 36; against docs/tasks/security-posture/plan.md §5 kill criteria (lines 97-99)
+    problem: >
+      The rate limiter is a net-negative control, not a mitigation. It cannot stop
+      guessing (2^-256), it is keyed on a single global counter while every tunnel
+      peer is 127.0.0.1, and it fails closed — so it grants anyone who knows the
+      hostname an availability kill switch over the whole MCP service. Three things
+      make this concrete: (1) the 429 applies to every `/s/` request, and the local
+      URL in §3 line 55 uses the same `/s/<secret>/mcp` path, so the owner's own
+      loopback clients are locked out; (2) the counter re-arms, so 31 requests a
+      minute holds the lock forever, which violates the posture plan's own kill
+      criterion "if the rate limiter can lock the owner out for more than 60 s,
+      remove it"; (3) the flow most likely to trip it is revoke itself — every
+      client still retrying the dead URL with the old secret is counted as a failed
+      attempt. The plan also declines the decision contract R2 (line 48) told it to
+      make ("local route exempt while a loopback peer is the owner's own client —
+      decide in plan"), so the contract and the plan disagree on the mitigation.
+    fix: >
+      Delete the brake. Keep a per-minute count of failed `/s/` attempts and surface
+      it in the activity feed — detection, not prevention, and it is the useful
+      signal (a leaked URL shows up as wrong-secret traffic). If per-peer limiting is
+      genuinely wanted later, the vendored client already supports it: set
+      `Route::with_proxy_protocol(Some(ProxyProtocol::V2))` in
+      `tools/tunnel/src/main.rs:129` (vendor/opentunnel/README.md:15) and key on the
+      PROXY source address; that is the only shape that can lock out an attacker
+      without locking out the owner. Amend REQ-07 and the 429 acceptance bullet to
+      match whichever shape is chosen, and never answer 429 to a correct secret.
+
+  - id: D-02
+    severity: Major
+    where: crates/bionichat-core/src/hub/mod.rs:351 (`/files/{token}/{name}`) and crates/bionichat-core/src/hub/http.rs:20-41, with crates/bionichat-core/src/hub/publish.rs:178-182; plan.md §1 (line 28) and §4 (line 59) claim revoke is complete
+    problem: >
+      Revoke covers `/s/<secret>/mcp` only. The asset route that serves published
+      images — i.e. screenshots of this desktop — takes no secret at all and is never
+      rotated, and the image URL is minted into the tool result that goes to the
+      client (publish.rs:178-182). So "one click makes the old URL dead" is false for
+      the most sensitive artifact the hub publishes: an image link already in a chat
+      transcript keeps answering after a revoke, to anyone holding it, until six newer
+      images evict it or the app restarts. The plan never names this route, so a
+      builder implementing §4 literally ships a revoke that does not revoke the thing
+      a revoke is for.
+    fix: >
+      Clear `hub.images` inside `rotate_secret` and on take-down (the images are
+      in-memory, so it is one lock and one `clear()`), and add a test that an image
+      token minted before a rotate answers 404 after it. If a stronger shape is
+      wanted, nest the asset route under the armed prefix (`/s/{secret}/files/...`),
+      but that puts the secret into every tool result — state the trade and pick one
+      in §4 instead of leaving the route implicit.
+
+  - id: D-03
+    severity: Major
+    where: docs/tasks/access-revoke/plan.md §4 (lines 57-65), especially line 65 "Both are irreversible by design; neither is undoable by a restart", and §3's "Revoke link" / "Take link down" row (line 52)
+    problem: >
+      The two-level split is the right split, but as written it misstates both levels
+      and names them so the user cannot tell which one takes the machine off the
+      internet. "Revoke link" leaves the tunnel up and the hostname answering — only
+      the path dies — while "Take link down" is the one that stops exposure. Line 65
+      then claims neither is undoable by a restart: level 2 is. Restarting the app
+      re-provisions the helper, which mints a new hostname, so the link comes back at
+      a new URL with no user action. A reader who believes "irreversible" will think
+      the machine is unreachable when only the credential changed. This is a
+      guarantee stated in the plan that the code contradicts (tools/tunnel/src/main.rs:9-13,119-124).
+    fix: >
+      Name the controls by their effect, not their mechanism: "New link (old one
+      dies)" and "Stop the tunnel (host unreachable)", and show tunnel state as its
+      own row so "link off" can never be read as "tunnel off". Restate line 65 per
+      level: level 1 permanent (the old secret is never re-armed), level 2 not
+      permanent (a restart re-provisions a different hostname). Say which one the
+      user should press when a screenshot leaked, because that is the only question
+      they will have.
+
+  - id: D-04
+    severity: Major
+    where: docs/tasks/security-posture/plan.md §3 P0 (lines 47-53) and P1.5 (lines 56-59); contrast §1 "blast radius is the machine" (line 26)
+    problem: >
+      P0 is framed as closing the hole, and it does not. Arming a secret changes who
+      can use the link, not what the link is: anyone holding the current one still has
+      `bash` as the user, and the plan's own threat model says so (§1). The single
+      control that changes the blast radius — the approval prompt — is deferred to P1
+      as "the single largest security gain left", with no interim bound and no
+      statement that the machine stays a remote shell until it lands. Meanwhile the
+      roadmap never considers the zero-code interim that is available today: §4 line
+      106 records that `core__bash`/`write`/`edit` default to Allow, and
+      `app::default_policies` (app.rs:101-108) only fills absent keys — flipping those
+      three defaults to Deny is a one-line change that bounds a leaked link to
+      read-only tools until the prompt exists. The residual risk that the secret is
+      pasted into, and stored by, a model vendor's backend (the URL *is* the config
+      value) is also never written down, so nothing tells the reader that revoke only
+      helps if the leak is noticed.
+    fix: >
+      Add one P0 item: default `bash`/`write`/`edit` to Deny until P1.5 ships, and say
+      in one sentence what a leaked current link still gets. Add a "residual risk"
+      paragraph to the access-revoke plan §10 naming the vendor-side copy of the
+      secret and the fact that detection (wrong-secret traffic in the activity feed)
+      is the only signal, plus a stop metric for it.
+
+  - id: D-05
+    severity: Major
+    where: docs/tasks/security-posture/plan.md §4 table row 1 (line 84) vs §3 roadmap (lines 45-72), which never mentions it
+    problem: >
+      The plan's own evidence ranks `hub/sessions.rs` (19 unwrap/expect in a request
+      path) as the highest-risk debt — "a panic in a request path kills the hub and
+      every connected client" — and then the roadmap omits it entirely. That is an
+      availability failure reachable from the unauthenticated public edge that costs
+      nothing to trigger, which is strictly worse than the 30-failure brake the same
+      roadmap puts in P0. Ranking it below a control worth nothing while leaving it
+      off the list is ordering by convenience, not risk.
+    fix: >
+      Add it as a P1 item ahead of per-device secrets, with a test that feeds
+      malformed `initialize`/`tools/call` payloads through the HTTP edge and asserts a
+      response rather than a dead process. Either fix the unwraps or put the request
+      path behind a catch that answers 500 and keeps serving; name which in the plan.
+
+  - id: D-06
+    severity: Minor
+    where: docs/tasks/security-posture/plan.md §3 P1 items 6-7 (lines 60-61) vs item 8 (lines 62-64); against docs/tasks/access-revoke/contract.yaml non_goals line 12
+    problem: >
+      "Per-device secrets" (P1.6) is a contract non-goal ("v1 is one live token")
+      promoted above P1.8, which bounds the accidental path from a read-only `read`
+      call to durable credentials (`~/.env`, `~/.ssh`). For one user, per-device
+      secrets add an audit column; the deny-list removes a class of one-click
+      credential theft. Item 7 ("used from a new client") is likewise a nicety that
+      depends on P1.6 existing.
+    fix: >
+      Order P1 as 5 (approvals) → 6 (~/.env and key-material deny-list) → 7 (panic
+      audit) → then the per-device items, or move per-device secrets to P2 with the
+      contract's own wording. Keep the activity line, but derive it from the request
+      log rather than from a token list that does not exist yet.
+
+  - id: D-07
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §2 (lines 34-40)
+    problem: >
+      `revoked: [sha256...]` is state the plan says is "not consulted for auth" and
+      exists "for a future multi-device view" — a future the same plan skips in §9 and
+      the contract lists as a non-goal. It is write-only data that every rotate has to
+      grow and cap, and a reader will assume it participates in the check. A
+      revocation event belongs in the audit trail that already exists
+      (`activity.jsonl`), not in the credential file.
+    fix: >
+      Drop the field; keep `access.json` to `{version, secret, created}`. Record
+      "secret rotated" and "link taken down" as activity entries if the history is
+      wanted.
+
+  - id: D-08
+    severity: Minor
+    where: docs/tasks/access-revoke/plan.md §6 (lines 79-81) vs crates/bionichat-core/src/hub/request_log.rs:65-80 and contract.yaml REQ-06 (line 26)
+    problem: >
+      Redaction is specified for the `path` field only, while the log writes every
+      header verbatim except five credential names. Any request that carries the URL
+      in a header — `origin`/`referer` from a browser-based connector or a proxy, an
+      `x-request-id` that some relays derive from the URI — writes the full secret to
+      `requests.jsonl`, and the same class of leak exists for the body. The contract
+      says "the request log never writes the secret"; the plan's rule does not
+      achieve that.
+    fix: >
+      One function, applied to path, every header value and the body before the record
+      is serialised: `"/s/{segment}/{rest}"` → `"/s/«redacted»/{rest}"`. Test it with
+      the secret in the path *and* in a `referer` header, asserting the file contains
+      neither.
+
+  - id: D-09
+    severity: Minor
+    where: docs/tasks/access-revoke/contract.yaml REQ-01 (line 16) and REQ-08 (line 30) vs plan.md §1 (lines 23-25)
+    problem: >
+      The contract makes arming conditional ("When the public URL is set"); the plan
+      makes it unconditional, including with no tunnel. The plan's choice is the better
+      design — one behaviour — but it silently changes the contract, and the
+      acceptance list only proves the armed case. A builder reading the contract may
+      implement the conditional and pass.
+    fix: >
+      Amend REQ-01/REQ-08 to "always armed from first run; the local and public URLs
+      both carry it", and add the missing acceptance case: with no public URL, bare
+      `/mcp` is 404 and the local `/s/<secret>/mcp` is 200.

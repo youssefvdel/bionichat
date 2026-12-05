@@ -1,0 +1,174 @@
+reviewer: zoomout
+round: 2
+rechecked_against: "docs/tasks/access-revoke/plan.md (196 lines, header 'round 2'), docs/tasks/security-posture/plan.md (107 lines, unchanged)"
+note: >
+  Round 1 was written against the 130-line plan. That file has since been revised
+  and now claims Z-01, Z-02 and Z-05 by name in its resolution table. Every
+  finding below was re-read against the current text; three were closed because
+  the plan now addresses them at the level the plan operates, and the rest are
+  narrowed to what the revision still leaves open. Closed ids are listed at the
+  end so nothing looks silently dropped.
+verdict: fail
+findings:
+  - id: Z-01
+    severity: Major
+    where: "plan.md:118-132 (§6) vs plan.md:163-171 (§9) and crates/bionichat-core/src/hub/activity.rs:106,108; hub/sessions.rs:170-181"
+    problem: >
+      The §6 rule is written for paths, but the leak it is meant to stop is not a
+      path. `redact` is specified as "rewriting any `/s/<segment>/` to
+      `/s/«redacted»/` and any `token=<value>` query value" (plan.md:118-120). The
+      realistic re-emission is a bare secret: a client asks "what is my connection
+      link?", runs `bash: cat ~/.local/share/bionichat/access.json` (or `read` on
+      it — `fs::resolve` passes absolute paths straight through,
+      tools/fs/src/lib.rs:47-48), and the result is
+      `{"version":1,"secret":"<64 hex>","created":…}`. That string contains no
+      `/s/` segment and no `token=`, so the rule as written leaves it untouched
+      while it is persisted to `activity.jsonl` (activity.rs:106,108, mode 664) and
+      truncated into the visit title in `sessions.json` (sessions.rs:170-181).
+      §6's test is also request-shaped ("a request carrying the secret in the path,
+      in `referer`, in `origin` and in the body") and never covers a *result* that
+      quotes the file. The live acceptance at plan.md:171 still greps only
+      `requests.jsonl`, so five of the six sinks it claims stay unmeasured.
+    fix: >
+      Make the rule value-shaped, not path-shaped: `redact(text, live: Option<&str>)`
+      replaces every occurrence of the live secret string (and `token=…`, and the
+      `/s/<segment>/` form) with `«redacted:secret»`, then call it from the six
+      sinks in the §6 table. Add one test that pushes a real
+      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bash",
+      "arguments":{"command":"cat <temp>/access.json"}}}` through `note()` and
+      asserts the secret is absent from the activity entry, the stored line and the
+      derived title. Replace the §9 live step with
+      `rg -c "$SECRET" ~/.local/share/bionichat/` (whole state dir) so the check
+      can fail.
+
+  - id: Z-04
+    severity: Major
+    where: "plan.md:192-196 (§12); crates/bionichat-core/src/hub/http.rs:215-230; crates/bionichat-core/src/app.rs:144-147; ~/.local/share/bionichat/sessions.json"
+    problem: >
+      §12 now leans on a signal the change set does not build: "the detection line
+      in the activity feed is the only signal". No step in §4 or §7 adds one, and
+      the existing visit model cannot produce one. `resolve_session` keys a
+      stateless client by its user agent, so anything presenting a Gemini UA is
+      merged into the single fixed visit `client/gemini` (http.rs:224-228) — and
+      this box already holds `client/claude`, `client/gemini` and two
+      `v1/<base64>` rows, i.e. the rows an intruder would land in. Their calls are
+      counted inside the owner's own visit (`calls`, sessions.json), so "three
+      clients are connected" is not far from "an intruder used this link": after a
+      revoke the user still cannot tell whether it was used, or what it ran. The
+      only path-level record, `requests.jsonl`, is off unless
+      `BIONICHAT_LOG_REQUESTS=1` (app.rs:145-147), and §9 asks the operator to set
+      it by hand — so default runs leave no evidence at all.
+    fix: >
+      Either delete the detection claim from §12, or build it: give `ChatSession`
+      `last_seen` and a `clients_seen` counter, and add an always-on one-line
+      `access.log` (ts, route class, status, loopback yes/no, no body, no secret)
+      appended from `capture` regardless of `BIONICHAT_LOG_REQUESTS`. The
+      Connection page then shows "visited · last call 4 min ago" per visit, which
+      is the minimum needed to answer "was it used" after a rotate. Log a
+      distinguishable id for a merged stateless client (a per-UA fingerprint) so
+      two different machines on the same UA do not collapse into one row.
+
+  - id: Z-05
+    severity: Major
+    where: "docs/tasks/security-posture/plan.md:82-91 (§4 evidence table); crates/bionichat-core/src/hub/mod.rs:112-115,344-362; hub/publish.rs:52-59"
+    problem: >
+      The round-2 table answers Z-05 as "fail-open default → unarmed + public URL
+      = refuse" (plan.md:23), and §3 does fix that half (plan.md:78-84). The other
+      half was the refactor claim and it is untouched: `security-posture` §4 still
+      justifies "no full refactor" with file sizes, unwrap counts and gate counts,
+      and still does not list the structural defect this task pays for. `Hub` is a
+      412-line struct with 22 `Mutex<` fields; the public surface lives as three
+      sibling mutexes (`token`, `public_url`, `images`) with no lifecycle, and
+      "armed" is read once while `router()` is built (mod.rs:344-362) so the route
+      table and the comparator are two owners of one fact. That is why the feature
+      sat built-but-unarmed, why the readiness probe and the headless banner each
+      formatted their own URL, and why `token_matches` grew a `public_base()`
+      special case instead of asking one object. A refactor table that cannot name
+      it will not fund it, and the same class of bug returns with per-device
+      tokens.
+    fix: >
+      Add a row to security-posture §4, first in risk order: "public surface
+      (`token` + `public_url` + `images` + armed-ness) is split across sibling
+      mutexes on a 22-mutex god object; armed-ness is snapshotted into the router
+      and the probe, the banner and the comparator each rebuild the URL
+      (mod.rs:344-362, tunnel.rs:363, core/main.rs:28) — consequence: a runtime
+      change half-applies and the default was open for a year." Fix direction: one
+      `PublicSurface` behind an `RwLock`, read per request by a middleware, one
+      `url(kind)` accessor used by the probe, the banner and the card; delete the
+      armed/unarmed route fork and the `public_base()` branch in `token_matches`.
+
+  - id: Z-02
+    severity: Minor
+    where: "plan.md:192-196 (§12) vs plan.md:105-114 (§5); docs/tasks/security-posture/plan.md:62-64 (P1.8 deny-list)"
+    problem: >
+      The revision now says the identity is deleted by `--revoke` (plan.md:22, §5)
+      — correct, `TunnelManager::revoke()` runs `client.remove()`, which calls
+      `storage.remove()` and deletes `~/.local/share/opentunnel/<profile>/`
+      including `token` and `private-key.pem`. But §12 then concludes "rotation is
+      the only remedy", which points the user at the weaker action: whoever holds
+      that identity can serve the hostname from their own machine and read the
+      *new* secret off the first request, while a Stop deletes the identity and
+      ends that. The two sections contradict each other on the post-leak order, and
+      the identity directory is still absent from the P1.8 deny-list, which lists
+      only `~/.ssh`, `~/.env` and the state dir.
+    fix: >
+      One sentence in §12: "after a leak, Stop the tunnel first (it deletes the
+      identity), then New link — rotating while the hostname is alive can hand the
+      new secret to a holder of the tunnel identity." Add
+      `~/.local/share/opentunnel` to the P1.8 deny-list beside `~/.ssh`.
+
+  - id: Z-07
+    severity: Minor
+    where: "docs/tasks/security-posture/plan.md:82-91; crates/bionichat-core/src/policy.rs:20-27"
+    problem: >
+      The evidence table still lists `hub/tools.rs` (544 lines) and the unwraps,
+      and still misses that `policy::decision` takes `read_only` and discards it
+      (`let _ = read_only;`, policy.rs:25) while defaulting every tool — including
+      `bash`, `write`, `edit` — to `Allow`. The hub collects the annotation on
+      purpose (mod.rs:86, tools.rs:231) so a cold call knows a tool is read-only,
+      and then nothing uses it. The one cheap way to make a public link less than a
+      shell (read-only allowed, mutating refused) exists as data and not as
+      behaviour, which is why a leaked link is still a shell today.
+    fix: >
+      Add to §4: "`read_only` reaches `policy::decision` and is dropped
+      (policy.rs:25) — the annotation is decorative." Then either delete the
+      parameter and the annotation, or use it as the first half of P1.5: default
+      `Allow` for read-only, `Ask`/`Deny` for mutating, no UI needed for the
+      read-only half.
+
+  - id: Z-08
+    severity: Minor
+    where: "plan.md:164 (§9 `BASE=${BIONICHAT_PUBLIC_URL:-…}`); crates/bionichat/src/main.rs:40,66-85; crates/bionichat/src/state.rs:484-486"
+    problem: >
+      The acceptance script leans on the one variable that disables the feature
+      under test. When `BIONICHAT_PUBLIC_URL` is set, `feed` skips tunnel startup
+      entirely (main.rs:66), so `TunnelManager` is never constructed, the Stop
+      button has nothing to call, and `State::default` paints that URL as the link
+      (state.rs:484-486). With it set, §9's `$BASE/mcp` → 404 and `$BASE/healthz` →
+      200 are assertions about whatever host the operator exported, not about the
+      local hub, and step "press New link in the window" is exercised against a
+      link no product action can kill.
+    fix: >
+      Two lines in §9: export `BASE=http://127.0.0.1:8787` explicitly and state
+      "unset `BIONICHAT_PUBLIC_URL` for the live steps", and add the rule to §4:
+      when the variable is set the Link card marks the link "external
+      (BIONICHAT_PUBLIC_URL)" and disables New link / Stop, instead of offering
+      two actions that cannot work.
+closed:
+  - id: Z-03
+    reason: >
+      Round 2 states the limit twice, in the UI note ("A client that already ran
+      commands is not undone by this", plan.md:141) and in §12. The plan now says
+      it at the level a plan can; a persistence checklist is incident-response
+      work, not this change set. Withdrawn, not deferred into a nibble.
+  - id: Z-06
+    reason: >
+      Closed by D-02: the image ring is cleared on rotate and on stop (plan.md:14,
+      72, 108), so a rotated link's published images 404. The route staying outside
+      the secret prefix is a deliberate, documented choice (plan.md:43) and the
+      residue is nil against a holder who has `bash` anyway.
+  - id: Z-05-failopen
+    reason: >
+      The behavioural half of my round-1 Z-05 is fixed by §3 (`token_matches`
+      refuses when a public URL exists and no secret is armed, plan.md:78-84).
+      Only the refactor-table half survives, as Z-05 above.
