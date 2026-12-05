@@ -63,7 +63,7 @@ say "built $built"
 if $quiet_wait; then
     say "waiting for ${IDLE_SECONDS}s of quiet"
     # .NET ticks (100 ns since 0001-01-01): no timezone parsing, no `date -d`
-    # of a Windows timestamp. Unix seconds * 10^7 + the epoch's tick count.
+    # of a Windows timestamp. The Unix epoch is 62,135,596,800 s after 0001.
     log="C:\\Users\\Administrator\\AppData\\Local\\bionichat\\activity.jsonl"
     deadline=$(( $(date +%s) + 900 ))
     misses=0
@@ -71,7 +71,7 @@ if $quiet_wait; then
         ticks=$(ssh -o BatchMode=yes "$HOST" "powershell -NoProfile -Command \"(Get-Item '$log').LastWriteTimeUtc.Ticks\"" 2>/dev/null | tr -dc '0-9' | tail -c 19)
         if [[ -n "$ticks" ]]; then
             misses=0
-            now=$(( ($(date +%s) + 11644473600) * 10000000 ))
+            now=$(( $(date +%s) * 10000000 + 621355968000000000 ))
             age=$(( (now - ticks) / 10000000 ))
             if (( age >= IDLE_SECONDS )); then
                 say "quiet for ${age}s"
