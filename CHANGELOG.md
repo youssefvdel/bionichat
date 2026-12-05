@@ -4,6 +4,17 @@ Every user-visible change, newest first. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-05
+
+### Added
+
+- A call is on screen **while it runs**. The hub puts a `running` row in the
+  feed the moment the call starts; the window polls every 400 ms and draws the
+  row with its command or path and a muted `running`. The finished result
+  replaces that row and keeps its id, so the card does not jump.
+- `handoff/`: a YAML channel between the web chat and the local agent —
+  `inbox/`, `outbox/`, one topic per file, read with `bun scripts/handoff.ts`.
+
 ## [0.1.1] - 2026-12-05
 
 A patch bump for every change; a minor bump when the change is large or

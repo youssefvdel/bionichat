@@ -31,6 +31,9 @@ pub(super) struct CallRecord<'a> {
     pub started: std::time::Instant,
     pub status: &'a str,
     pub result: Option<String>,
+    /// The `running` row this call put in the feed, removed as the real one
+    /// replaces it. `None` for a call refused before it was announced.
+    pub running: Option<u64>,
 }
 
 /// One finished (or refused) tool call, for the live activity feed.
@@ -98,6 +101,11 @@ impl Hub {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for entry in feed.iter().rev() {
+            // A running row exists only in memory: writing it would replay a
+            // call that stopped running when the process did.
+            if entry.status == "running" {
+                continue;
+            }
             let line =
                 serde_json::to_string(entry).map_err(|e| format!("cannot encode activity: {e}"))?;
             lines.push_str(&line);
@@ -105,6 +113,40 @@ impl Hub {
         }
         write_atomic_private(&path, &lines)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+
+    /// Announce a call the moment it starts: a row in the feed with
+    /// `status: "running"` and no result. Memory only — the window polls the
+    /// feed every 400 ms, so the row is on screen while the tool works, and a
+    /// restart cannot replay a call that no longer runs.
+    ///
+    /// Returns its `seq`, so the finished record replaces it instead of
+    /// drawing a second row.
+    pub(super) fn begin(
+        &self,
+        server: &str,
+        tool: &str,
+        arguments: &Option<Map<String, Value>>,
+    ) -> u64 {
+        let secret = self.token();
+        let entry = ActivityEntry {
+            seq: self.next_id.fetch_add(1, Ordering::Relaxed),
+            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            server: server.to_string(),
+            tool: tool.to_string(),
+            arguments: redact_arguments(arguments, secret.as_deref()),
+            status: "running".to_string(),
+            result: None,
+            duration_ms: 0,
+            chat: CHAT.try_with(|id| Some(id.clone())).unwrap_or(None),
+            client: None,
+        };
+        let seq = entry.seq;
+        self.activity
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push_front(entry);
+        seq
     }
 
     /// Record one finished call in the full history and push it to the
@@ -120,10 +162,23 @@ impl Hub {
     /// Returns the write's outcome: a store that refuses the line is reported
     /// here, and the entry is still in memory.
     pub(super) fn note(&self, call: CallRecord<'_>) -> Result<(), String> {
+        // The finished row takes the running row's id: the window draws a call
+        // under `call-{seq}`, and a new id would make it a different card.
+        let seq = match call.running {
+            Some(seq) => {
+                let mut feed = self
+                    .activity
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                feed.retain(|entry| entry.seq != seq);
+                seq
+            }
+            None => self.next_id.fetch_add(1, Ordering::Relaxed),
+        };
         let secret = self.token();
         let arguments = redact_arguments(call.arguments, secret.as_deref());
         let mut entry = ActivityEntry {
-            seq: self.next_id.fetch_add(1, Ordering::Relaxed),
+            seq,
             time: chrono::Local::now().format("%H:%M:%S").to_string(),
             server: call.server.to_string(),
             tool: call.tool.to_string(),

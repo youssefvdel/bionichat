@@ -45,6 +45,12 @@ pub(crate) fn tool(call: &Call, open: bool, wrap: bool, k: &Kit) -> El {
     if call.status == Status::Failed {
         return out.child(error::card(call, open, k));
     }
+    // A call still running has no result: the row shows what it is doing and
+    // nothing to open. A file card here would claim a change that has not
+    // happened yet.
+    if call.status == Status::Running {
+        return out.child(trigger(call, false, k));
+    }
     if let Body::File { diff, kind } = &call.body {
         return out.child(file::card(call, diff, *kind, open, k));
     }
@@ -106,6 +112,9 @@ fn trigger(call: &Call, open: bool, k: &Kit) -> El {
                 .min_w(0.0),
         );
     }
+    if call.status == Status::Running {
+        words = words.child(running_word(k));
+    }
     if let Some(tag) = exit_tag(call) {
         // A command that exits non-zero is a failure of the command, not of the
         // call: the hub still records it `ok`, so the tag reads the report's
@@ -125,7 +134,7 @@ fn trigger(call: &Call, open: bool, k: &Kit) -> El {
         .shrink()
         .min_w(0.0)
         .child(words);
-    if opens(call) {
+    if opens(call) && call.status != Status::Running {
         let id = call.id;
         let arrow = el()
             .key("arrow")
@@ -164,6 +173,14 @@ fn trigger(call: &Call, open: bool, k: &Kit) -> El {
         .h(ROW)
         .center_y()
         .child(button.grow(1.0))
+}
+
+/// The live marker on a running row: muted, after the words, never a spinner.
+fn running_word(k: &Kit) -> El {
+    text("running")
+        .key("state")
+        .font(k.ty.caption())
+        .color(k.c.text_muted)
 }
 
 /// The tool's name in the row, as the reference's `ui.tool.*` keys read it.

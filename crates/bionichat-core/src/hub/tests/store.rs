@@ -46,6 +46,7 @@ fn activity_survives_restart_and_seq_stays_monotonic() {
         arguments: &None,
         started,
         status: "ok",
+        running: None,
         result,
     };
     hub.note(record("read", Some("first".into()))).unwrap();
@@ -81,6 +82,7 @@ fn activity_survives_restart_and_seq_stays_monotonic() {
                 arguments: &None,
                 started,
                 status: "ok",
+                running: None,
                 result: None,
             })
             .unwrap();
@@ -160,6 +162,7 @@ async fn delete_removes_session_and_activity_and_never_resurrects() {
             arguments: &None,
             started,
             status: "ok",
+            running: None,
             result: Some("x".into()),
         })
         .unwrap();
@@ -252,6 +255,7 @@ fn every_state_file_is_private() {
         arguments: &None,
         started: std::time::Instant::now(),
         status: "ok",
+        running: None,
         result: None,
     })
     .unwrap();
@@ -283,4 +287,34 @@ fn startup_filters_a_tombstoned_saved_session() {
     assert_eq!(visits.len(), 1, "only the kept session loads: {visits:?}");
     assert_eq!(visits[0].sid, "kept");
     assert!(hub.is_deleted("gone"));
+}
+
+#[tokio::test]
+async fn a_running_call_is_visible_and_is_replaced_by_its_result() {
+    // The window polls the feed every 400 ms; a row that only appears when the
+    // call ends is a row the reader sees after the work is over.
+    let hub = test_hub("running");
+    let seq = hub.begin("core", "bash", &None);
+    let feed = hub.activity();
+    let row = feed.iter().find(|entry| entry.seq == seq).expect("the running row");
+    assert_eq!(row.status, "running");
+    assert!(row.result.is_none(), "nothing has been returned yet");
+
+    let started = std::time::Instant::now();
+    hub.note(CallRecord {
+        server: "core",
+        tool: "bash",
+        arguments: &None,
+        started,
+        status: "ok",
+        result: Some("done".into()),
+        running: Some(seq),
+    })
+    .unwrap();
+
+    let feed = hub.activity();
+    let rows: Vec<_> = feed.iter().filter(|entry| entry.seq == seq).collect();
+    assert_eq!(rows.len(), 1, "the result replaces the row, not adds one");
+    assert_eq!(rows[0].status, "ok");
+    assert_eq!(rows[0].result.as_deref(), Some("done"));
 }

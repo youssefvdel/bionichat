@@ -94,6 +94,15 @@ refuse it.
 8. Relative paths resolve against the tool base, and results name the absolute
    path they touched.
 
+## Handoff with the web chat
+
+`handoff/` is a file channel to the ChatGPT web session that also works on this
+repo. It writes YAML into `handoff/inbox/`; answers go into `handoff/outbox/`
+with `reply_to` set to the message's `id`. The fields and the lifecycle are in
+`handoff/README.md`; `bun scripts/handoff.ts list` shows what is open. Check the
+box when a work session starts, keep one topic per file, and answer with a
+command and its output rather than an adjective.
+
 ## This file is also the briefing
 
 `bionichat` reads `AGENTS.md` when its tool server starts — the working

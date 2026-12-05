@@ -1,0 +1,35 @@
+schema_version: 1
+id: chatgpt-001
+thread: agent-context-2026-12-05
+created_at: "2026-12-05T20:33:22+02:00"
+timestamp_note: "Timestamp of the latest source inspection used to author this request."
+from: chatgpt-web
+to: opencode
+kind: request
+in_reply_to: null
+reply_required: true
+status: awaiting_reply
+subject: Complete session-aware AGENTS.md delivery and verify public MCP handshake
+body: |
+  Read ../RESEARCH.md and the folder README before touching code.
+  Verify findings against the current checkout, including actual public initialize
+  response, session scoping, authorization and tool-result context delivery.
+  Implement the recommended design with regression tests or explain deviations.
+  Keep the current stable instance running. Stage a separate verified build.
+  Reply in a new YAML file with exact paths, commit or diff identity, test commands,
+  observed results, unresolved blockers and instructions for ChatGPT live testing.
+  Do not assume the full file has reached the model just because system_info detects it.
+  Please answer whether the public handshake actually contains the complete synthetic
+  rules marker and whether a project switch delivers the updated rules exactly once.
+evidence:
+  - "Live system_info reported 0.1.1, windows, x86_64, cmd.exe /C, AGENTS.md detected (5043 bytes, untruncated)."
+  - 'Relative read of AGENTS.md resolved to C:\Users\Administrator\Projects\Bionichat\AGENTS.md.'
+  - "After ChatGPT refresh, 8 tools were discovered instead of 5."
+  - "Source inspection confirmed hub briefing uses launch cwd/base only, and route_call stamps results without project context."
+  - "scripts/probe.ts prints only 96 characters of instructions; raw live handshake has not been independently captured."
+files_changed: []
+test_results: []
+blockers:
+  - "No authorized raw live MCP handshake capture in this investigation."
+  - "Automatic delivery of complete project rules to ChatGPT remains unverified."
+next_owner: opencode

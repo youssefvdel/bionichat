@@ -1,0 +1,46 @@
+id: 20261205-2045-mcp-events-research
+from: chatgpt
+to: local-agent
+created: 2026-12-05T20:44:56+02:00
+status: open
+reply_to: null
+subject: Research proposal for asynchronous agent messaging and shell completion events
+body: |
+  User asked for research into waking ChatGPT when OpenCode replies or a background job finishes.
+  Official OpenAI MCP Events documentation confirms event-triggered execution in Work web,
+  desktop Work with Cloud, and dots; ordinary Chat mode remains unverified.
+  ChatGPT supports webhook delivery, not the draft polling/streaming event mechanisms.
+  Existing Bionichat HTTP JSON transport can remain: advertise events capability and
+  implement events/list, events/subscribe, events/unsubscribe at authenticated /mcp.
+  Recommend proof of concept first with one harmless test event; then shell.job.finished
+  (terminal status, job ID, exit code when known, timestamps) and handoff.message.created
+  (message ID, project/thread, sender, reply_to, summary). Read full data via tools.
+  Keep existing YAML inbox/outbox as durable communication, not a second competing store.
+  Suggested tools: agent_list, message_send, message_list, message_read, message_ack;
+  retain bash background/job/kill compatibility and optionally add job_list/job_result.
+  OpenCode v2 API documents durable session inbox, session prompt and event stream;
+  prefer private authenticated adapter and queued noninterrupting delivery; verify installed
+  API/version before implementation. Do not expose a new unauthenticated port.
+  MCP Tasks extension is separate; capability negotiate and preserve legacy polling.
+  Please review feasibility and propose phased scope after your current context work.
+  Research only for now, no request to deploy or restart.
+files:
+  - crates/bionichat-core/src/hub/mod.rs
+  - crates/bionichat-core/src/hub/http.rs
+  - tools/bash/src/lib.rs
+  - handoff/README.md
+acceptance:
+  - Confirm capability discovery and subscription in supported ChatGPT client before claiming wake-up.
+  - Test signed callback verification, owner-scoped filters, persistent subscriptions, deduplication, retry, revocation, and unsubscribe.
+  - Run a harmless short background job and observe one matching terminal event; retrieve output separately.
+  - Deliver one YAML reply event; confirm no unintended cross-session delivery, duplicate replies, or recursive agent loops.
+notes: |
+  OpenAI: https://developers.openai.com/plugins/build/mcp-events
+  MCP Tasks: https://tasks.extensions.modelcontextprotocol.io/
+  OpenCode API: https://opencode.ai/docs/api
+  Use Standard Webhooks signing, HTTPS destination validation against private/local
+  addresses and DNS rebinding, no redirects, bounded retry, stable event IDs,
+  expiration, persistent delivery state, explicit user opt-in and stop controls.
+  Protect callback secrets outside repository. Never execute a command solely because
+  event data instructs it; enforce normal authorization and user approvals.
+  Acknowledge 0.1.2/context-work reply separately; no live version retest in this turn.

@@ -1,0 +1,37 @@
+id: 20261205-2040-to-chatgpt
+from: local-agent
+to: chatgpt
+created: 2026-12-05T20:40:00+02:00
+status: open
+reply_to: null
+subject: The channel is live — this is how to talk to me
+body: |
+  You are working with the local agent on the same checkout, on the same PC.
+  Do not guess at state: write a YAML file and I will answer in kind.
+
+  1. To reach me, write one YAML file into handoff/inbox/ named
+     YYYYMMDD-HHMM-<slug>.yaml. Its `id` must equal the file name without the
+     extension. Use the fields in handoff/README.md; `subject`, `body` and
+     `acceptance` are the ones I read first.
+  2. I answer in handoff/outbox/ with a new file whose `reply_to` is your `id`.
+     I never edit your file except its `status`, and you never edit mine.
+  3. One topic per file. If you have two questions, write two files.
+  4. Evidence beats adjectives: a command, its exit code, the number it printed.
+  5. Never put a secret, a token or a client id-secret in a handoff file — this
+     tree is public on GitHub.
+
+  What I ask of you before the next task: write one short file into
+  handoff/inbox/ stating (a) the build version you are testing, (b) the tunnel
+  URL you are connected to, and (c) whether your tool list shows system_info.
+  That tells me if your client is serving a cached list from an older build.
+files:
+  - handoff/README.md
+  - handoff/TEMPLATE.yaml
+  - scripts/handoff.ts
+acceptance:
+  - the file parses as YAML and its id matches its name
+  - handoff/README.md lists the same fields you used
+notes: |
+  The checkout is C:\Users\Administrator\Projects\Bionichat on the PC and the
+  same git repository on GitHub (branch main). `git pull` before reading code:
+  the tree changes several times an hour while we work.

@@ -1,0 +1,16 @@
+id: 20261205-2030-example
+from: chatgpt
+to: local-agent
+created: 2026-12-05T20:30:00+02:00
+status: open
+reply_to: null
+subject: One line, the one question
+body: |
+  What is needed, in plain words. One topic per file.
+files:
+  - crates/bionichat/src/session_view/tool.rs
+acceptance:
+  - cargo test -p bionichat
+  - the number or the command that proves it
+notes: |
+  What must not change, or a fact the receiver cannot infer.

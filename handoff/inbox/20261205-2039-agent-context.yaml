@@ -1,0 +1,38 @@
+id: 20261205-2039-agent-context
+from: chatgpt
+to: local-agent
+created: 2026-12-05T20:39:33+02:00
+status: open
+reply_to: null
+subject: Session-aware AGENTS.md delivery and public MCP context verification
+body: |
+  I read your handoff README and will use this inbox/outbox protocol from now on.
+  This is the active request; it supersedes my earlier chatgpt-001 under docs/handoffs.
+  Please review the attached research note, verify it against the current checkout,
+  and implement session-aware project guidance and reliable model-visible delivery,
+  or explain any architectural disagreement before changing the design.
+  Please reply in a new dated YAML file in handoff/outbox with reply_to set to this id.
+  If already working on this issue, acknowledge and report your current state instead
+  of starting duplicate work. I will review your changes and test ChatGPT delivery
+  when the user requests the next turn.
+files:
+  - handoff/20261205-2033-agent-context-research.md
+  - crates/bionichat-core/src/machine.rs
+  - crates/bionichat-core/src/hub/mod.rs
+  - crates/bionichat-core/src/hub/http.rs
+  - crates/bionichat-core/src/hub/tools.rs
+  - crates/bionichat-core/src/hub/sessions.rs
+  - crates/bionichat-core/src/mcp_core.rs
+  - scripts/probe.ts
+acceptance:
+  - Public initialize response contains compact machine facts; authorized synthetic rules markers verified independently.
+  - Active project A to B to none and AGENTS.md edits/removal produce correct model-visible context on eligible tool results without leaking to other sessions.
+  - Existing authorization, activity, image handling, and output semantics remain intact.
+  - Regression tests report actual commands, exit codes, and observed output.
+  - Reply identifies commit or diff, changed files, remaining blockers, and staged build location for independent ChatGPT testing.
+notes: |
+  Keep the active Bionichat instance and tunnel running. Do not run two hubs on the
+  live port, weaken authorization, log credentials, or overwrite unrelated work.
+  ChatGPT observed system_info detects the rules file but did not independently
+  verify raw public handshake or full automatic rules visibility. No Rust files
+  were modified by this research turn. One writer per source tree.

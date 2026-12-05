@@ -11,7 +11,6 @@ use std::{
     sync::Arc,
 };
 
-use rmcp::model::{CallToolResult, ContentBlock};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -22,7 +21,11 @@ use crate::{
 };
 
 use super::{
-    CHAT, Hub, LIVENESS_TIMEOUT, activity::CallRecord, decision_name, sessions::ActiveCall,
+    CHAT, Hub, LIVENESS_TIMEOUT,
+    activity::CallRecord,
+    decision_name,
+    results::{preview_of, stamp, stored_result},
+    sessions::ActiveCall,
 };
 
 /// A call that has started, so the dashboard can light its path up live.
@@ -34,33 +37,12 @@ pub struct CallStart {
     pub at_ms: u64,
 }
 
-/// Shorten long text for the activity feed.
-fn preview_of(text: &str, limit: usize) -> String {
-    if text.len() <= limit {
-        return text.to_string();
-    }
-    format!("{}…", text.chars().take(limit).collect::<String>())
-}
-
-/// The most one result may keep in the history.
-///
-/// Above it a text is cut by [`preview_of`], so the ceiling is set past the
-/// largest report a tool can build: the bash tool caps each of its two streams
-/// at 8 KiB, and a JSON string spends six bytes on one escaped control
-/// character, so its report tops out near 96 KiB. Nothing a reader parses is
-/// ever cut. What does reach the ceiling — a 10,000-line `read` — is prose the
-/// window never opens.
-const RESULT_LIMIT: usize = 256 * 1024;
-
-/// What the history keeps of a tool's result.
-///
-/// Whole, not a preview. The window parses a shell's report to find what the
-/// command printed and the code it exited with, and a preview cut mid-object is
-/// not JSON: the console then printed the raw object and the exit tag was lost,
-/// so a failing build showed `{ "exit_code": 1, …` and no tag at all. A cut
-/// belongs to the view, which shows what it can and scrolls the rest.
-fn stored_result(text: &str) -> String {
-    preview_of(text, RESULT_LIMIT)
+/// When a call began and the running row it put in the feed. One value, so a
+/// refusal carries both without a seven-argument function.
+#[derive(Clone, Copy)]
+struct Mark {
+    started: std::time::Instant,
+    running: Option<u64>,
 }
 
 impl Hub {
@@ -449,7 +431,7 @@ impl Hub {
         server: &str,
         tool: &str,
         arguments: &Option<Map<String, Value>>,
-        started: std::time::Instant,
+        mark: Mark,
     ) -> Result<(), (i64, String)> {
         let read_only = self.read_only_cached(server, tool);
         let refused = |status: &'static str, error: (i64, String)| {
@@ -457,9 +439,10 @@ impl Hub {
                 server,
                 tool,
                 arguments,
-                started,
+                started: mark.started,
                 status,
                 result: None,
+                running: mark.running,
             });
             error
         };
@@ -479,32 +462,6 @@ impl Hub {
         }
     }
 
-    /// Time-awareness: every result carries the server clock, so a remote
-    /// agent always knows *when* it observed something. The stamp rides inside
-    /// the payload's own text block: clients that render only one block were
-    /// dropping the actual output otherwise.
-    fn stamp(result: &mut CallToolResult) {
-        let stamp = format!(
-            "[server time {} (local) = {}]",
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z"),
-            chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ"),
-        );
-        match result
-            .content
-            .iter_mut()
-            .rev()
-            .find_map(|block| match block {
-                ContentBlock::Text(text) => Some(text),
-                _ => None,
-            }) {
-            Some(text) => {
-                text.text.push_str("\n\n");
-                text.text.push_str(&stamp);
-            }
-            None => result.content.push(ContentBlock::text(stamp)),
-        }
-    }
-
     pub(super) async fn route_call(
         &self,
         name: &str,
@@ -512,35 +469,42 @@ impl Hub {
     ) -> Result<Value, (i64, String)> {
         let arguments = self.scope_arguments(name, arguments);
         let (server, tool) = self.resolve_live(name).await?;
-        let started = std::time::Instant::now();
         let _active = CHAT
             .try_with(|id| Some(id.clone()))
             .unwrap_or(None)
             .map(|sid| ActiveCall::begin(self.active.clone(), sid));
         self.announce(&server, &tool, &arguments);
+        // The row exists while the work does: the window polls the feed, so a
+        // call is on screen from its first millisecond, not after it ends.
+        let mark = Mark {
+            started: std::time::Instant::now(),
+            running: Some(self.begin(&server, &tool, &arguments)),
+        };
         let registry = self.registry();
         let spec = registry.server(&server).cloned().ok_or_else(|| {
             let _ = self.note(CallRecord {
                 server: &server,
                 tool: &tool,
                 arguments: &arguments,
-                started,
                 status: "error",
                 result: Some("no registered server".into()),
+                started: mark.started,
+                running: mark.running,
             });
             (-32602, format!("no registered server `{server}`"))
         })?;
         // Policy first: a denied call must not start a server or touch the disk.
-        self.gate(&registry, &server, &tool, &arguments, started)
+        self.gate(&registry, &server, &tool, &arguments, mark)
             .await?;
         let client = self.session_for(&spec).await.map_err(|error| {
             let _ = self.note(CallRecord {
                 server: &server,
                 tool: &tool,
                 arguments: &arguments,
-                started,
                 status: "error",
                 result: Some(preview_of(&error, 220)),
+                started: mark.started,
+                running: mark.running,
             });
             (-32603, error)
         })?;
@@ -552,9 +516,10 @@ impl Hub {
                     server: &server,
                     tool: &tool,
                     arguments: &arguments,
-                    started,
                     status: "error",
                     result: Some(preview_of(&error, 220)),
+                    started: mark.started,
+                    running: mark.running,
                 });
                 // A tool the server does not have is a bad request, not an
                 // internal failure; agents retry differently on -32602.
@@ -570,7 +535,7 @@ impl Hub {
         // tool's text. An error card would print it as the reason the call
         // failed.
         let answered = !result.content.is_empty();
-        Self::stamp(&mut result);
+        stamp(&mut result);
         // A tool can answer with a failure: the request was valid, the work was
         // not done (`CallToolResult::error`). The call is only `ok` when the
         // tool says it is, or says nothing — a denied write once drew a
@@ -590,9 +555,10 @@ impl Hub {
             server: &server,
             tool: &tool,
             arguments: &arguments,
-            started,
             status: if failed { "error" } else { "ok" },
             result: stored,
+            started: mark.started,
+            running: mark.running,
         });
         Ok(value)
     }

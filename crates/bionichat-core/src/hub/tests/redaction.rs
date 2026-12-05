@@ -124,6 +124,7 @@ async fn a_command_and_the_title_taken_from_it_are_stored_redacted() {
             ),
             started: std::time::Instant::now(),
             status: "ok",
+            running: None,
             // The stated limit: a tool's own output is stored as it came, so a
             // client that ran `cat access.json` keeps what it printed.
             result: Some(format!("printed {SECRET} and nothing else")),

@@ -18,6 +18,7 @@ mod http;
 mod projects;
 mod publish;
 mod request_log;
+mod results;
 mod sessions;
 mod tools;
 
