@@ -10,7 +10,7 @@ scope:
     - crates/bionichat/src/web.rs and crates/bionichat/src/web/* (new; status card + surface + env + open-action gate)
     - crates/bionichat/src/state.rs (per-session web map: open flag + url; no hub change)
     - crates/bionichat/src/session_view.rs (header Web toggle + conditional split; default path byte-identical layout)
-    - crates/bionichat/src/main.rs (set OPENCODE_BROWSER_SOCKET/PROFILE under state dir before first host; poll hook drains host)
+    - crates/bionichat/src/main.rs (set the pane profile under the state dir before the first host; poll hook drains the host)
     - Cargo.lock (mechanically updated by cargo, not hand-edited)
   not_touched:
     - rune pin (0fe180b4b24a9aae30c6f0ad2dda97ed31102020) and [patch.crates-io] entries
@@ -58,7 +58,7 @@ steps:
     files:
       - crates/bionichat/src/web/env.rs (new, < 120 lines)
       - crates/bionichat/src/main.rs
-    does: Before the first BrowserHost exists, set OPENCODE_BROWSER_SOCKET=<state_dir>/browser/socket and OPENCODE_BROWSER_PROFILE=<state_dir>/browser/profile; create the socket parent with mode 0700 on Linux (custom_socket rejects otherwise, F-09). Never reuse OpenCode defaults. Provide pure fn browser_paths(state_dir) -> (socket, profile) for the test.
+    does: Before the first BrowserHost exists call host.set_profile_dir(<state_dir>/browser/profile). Do not set OPENCODE_BROWSER_SOCKET, because release builds ignore it and the crate's default socket is already per-executable. Provide a pure fn browser_profile_dir(state_dir) -> PathBuf for the test.
     check: C8 (rg both env names in crates/bionichat/src + unit test asserting paths sit under state_dir and socket parent is browser/).
   - id: S3
     req: contract per-session toggle + remembered URL
@@ -116,7 +116,7 @@ checks:
     cmd: rg -q 'browser-pane = \{ git = "https://github.com/anomalyco/opencode-rune", rev = "ab8cc6e7eddd9bea3475988cf18906e357d3184a".*features = \["engine"\]' crates/bionichat/Cargo.toml
     expect: exit 0
   - id: C8
-    cmd: rg -q 'OPENCODE_BROWSER_SOCKET' crates/bionichat/src && rg -q 'OPENCODE_BROWSER_PROFILE' crates/bionichat/src
+    cmd: rg -q 'set_profile_dir' crates/bionichat/src && ! rg -q 'OPENCODE_BROWSER_SOCKET' crates/bionichat/src
     expect: exit 0, plus a unit test asserting both paths sit under the app state dir
   - id: C9
     cmd: rg -q '## \[0.1.3\] - 2026-12-05' CHANGELOG.md && rg -q 'version = "0.1.3"' Cargo.toml
