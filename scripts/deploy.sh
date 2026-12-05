@@ -62,15 +62,24 @@ say "built $built"
 
 if $quiet_wait; then
     say "waiting for ${IDLE_SECONDS}s of quiet"
+    # .NET ticks (100 ns since 0001-01-01): no timezone parsing, no `date -d`
+    # of a Windows timestamp. Unix seconds * 10^7 + the epoch's tick count.
+    log="C:\\Users\\Administrator\\AppData\\Local\\bionichat\\activity.jsonl"
     deadline=$(( $(date +%s) + 900 ))
+    misses=0
     while :; do
-        stamp=$(ssh -o BatchMode=yes "$HOST" 'cmd /c "powershell -NoProfile -Command \"(Get-Item C:\\Users\\Administrator\\AppData\\Local\\bionichat\\activity.jsonl -ErrorAction SilentlyContinue).LastWriteTime.ToString(\\\"o\\\")\""' | tr -d '\r' | tail -1)
-        if [[ -n "$stamp" ]]; then
-            age=$(( $(date +%s) - $(date -d "${stamp%.*}" +%s) ))
+        ticks=$(ssh -o BatchMode=yes "$HOST" "powershell -NoProfile -Command \"(Get-Item '$log').LastWriteTimeUtc.Ticks\"" 2>/dev/null | tr -dc '0-9' | tail -c 19)
+        if [[ -n "$ticks" ]]; then
+            misses=0
+            now=$(( ($(date +%s) + 11644473600) * 10000000 ))
+            age=$(( (now - ticks) / 10000000 ))
             if (( age >= IDLE_SECONDS )); then
                 say "quiet for ${age}s"
                 break
             fi
+        else
+            misses=$((misses + 1))
+            (( misses < 3 )) || die "cannot read the activity log's age on $HOST"
         fi
         (( $(date +%s) < deadline )) || die "no quiet window in 15 minutes; pass --now if the user agreed"
         sleep 5
