@@ -96,6 +96,17 @@ impl Web {
         session.open = open;
     }
 
+    /// Close a deleted session's tab and forget its pane. The caller persists;
+    /// nothing here touches the disk, so a test can prove the removal.
+    pub(crate) fn forget(&mut self, sid: &str) {
+        if let Some(tab) = self.sessions.get(sid).and_then(|session| session.tab)
+            && let Some(host) = self.host.as_mut()
+        {
+            host.close_tab(tab);
+        }
+        self.sessions.remove(sid);
+    }
+
     /// Keep the page the reader actually reached, not the one they opened.
     fn remember_live_url(&mut self, sid: &str) {
         let Some(tab) = self.sessions.get(sid).and_then(|session| session.tab) else {
@@ -134,15 +145,21 @@ impl Web {
 
     /// Write the session map into the prefs file's shape.
     fn store(&self, prefs: &mut bionichat_core::Prefs) {
-        for (sid, session) in &self.sessions {
-            prefs.web.insert(
-                sid.clone(),
-                bionichat_core::prefs::WebPane {
-                    open: session.open,
-                    url: session.url.clone(),
-                },
-            );
-        }
+        // Rebuilt, not merged: the map is this window's list of panes, so a
+        // session that left it must leave the file too.
+        prefs.web = self
+            .sessions
+            .iter()
+            .map(|(sid, session)| {
+                (
+                    sid.clone(),
+                    bionichat_core::prefs::WebPane {
+                        open: session.open,
+                        url: session.url.clone(),
+                    },
+                )
+            })
+            .collect();
     }
 }
 
@@ -185,6 +202,14 @@ pub(crate) fn toggle(s: &mut State, sid: &str) {
         let url = s.web.url(sid).to_owned();
         s.web.show(sid, &url);
     }
+    s.web.store(&mut s.prefs);
+    save_prefs(&s.prefs);
+}
+
+/// Drop a deleted session's pane: its tab closes, and its remembered page and
+/// open flag leave the prefs map, so a dead session cannot leave one behind.
+pub(crate) fn forget(s: &mut State, sid: &str) {
+    s.web.forget(sid);
     s.web.store(&mut s.prefs);
     save_prefs(&s.prefs);
 }

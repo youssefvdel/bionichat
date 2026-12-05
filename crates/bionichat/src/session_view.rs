@@ -135,7 +135,11 @@ fn session_header(
                 })
                 .control_size(ControlSize::Regular)
                 .on_press(move |s: &mut State| crate::web::toggle(s, &web_sid))
-                .build(k),
+                .build(k)
+                // The filled variant is the only visual sign of an open pane;
+                // the accessible name carries the state too, for a reader who
+                // cannot see the fill.
+                .label(if web_open { "Web pane, on" } else { "Web pane, off" }),
         )
         .child(
             rune_kit::IconButton::new(&theme::icons::TRASH)
@@ -362,6 +366,7 @@ fn delete_panel(target: &str, s: &State, k: &Kit) -> El {
                                 s.focused = None;
                             }
                             s.seen.remove(&confirm);
+                            crate::web::forget(s, &confirm);
                             s.delete_confirm = None;
                         })
                         .build(k),

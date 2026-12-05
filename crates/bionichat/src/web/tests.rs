@@ -2,7 +2,7 @@
 //! page, the profile path, and the fact that a closed pane holds no host.
 
 use super::*;
-use browser_pane::{EngineStatus, Failure, Fault};
+use browser_pane::{EngineStatus, Failure, Fault, PauseReason};
 
 use crate::state::State;
 
@@ -122,6 +122,55 @@ fn web_pane_remembers_its_url_across_toggles_and_sessions() {
     assert_eq!(prefs.web["a"].url, "https://example.com/chat");
     assert!(!prefs.web["a"].open);
     assert!(prefs.web["b"].open);
+}
+
+/// Every remaining status has its own card, and none of them draws the page.
+#[test]
+fn web_pane_each_other_status_has_a_card() {
+    for status in [
+        EngineStatus::Unchecked,
+        EngineStatus::Installed,
+        EngineStatus::Connecting,
+    ] {
+        assert_eq!(pane_for(&status, false), Pane::Starting);
+        assert!(card_el(&Pane::Starting, kit()).is_some());
+        assert_eq!(surface_key(&status), None);
+    }
+    assert_eq!(pane_for(&EngineStatus::Verifying, false), Pane::Verifying);
+    assert!(card_el(&Pane::Verifying, kit()).is_some());
+    assert_eq!(surface_key(&EngineStatus::Verifying), None);
+    assert_eq!(pane_for(&EngineStatus::Unsupported, false), Pane::Unsupported);
+    assert!(card_el(&Pane::Unsupported, kit()).is_some());
+    assert_eq!(surface_key(&EngineStatus::Unsupported), None);
+}
+
+/// A paused download says why it stopped, so it cannot read as a stall.
+#[test]
+fn web_pane_paused_card_names_the_reason() {
+    let Pane::Paused(reason) = pane_for(&EngineStatus::Paused(PauseReason::Metered), false) else {
+        panic!("a pause draws its own card, not the page");
+    };
+    assert!(!reason.is_empty(), "the card says why it paused");
+    assert!(card_el(&Pane::Paused(reason), kit()).is_some());
+    assert_eq!(surface_key(&EngineStatus::Paused(PauseReason::OnBattery)), None);
+}
+
+/// A deleted session takes its pane with it: the map is rebuilt, not merged,
+/// so no entry for it can survive in the file.
+#[test]
+fn web_pane_forgets_a_deleted_session() {
+    let mut web = Web::default();
+    web.set_open("gone", true);
+    web.set_open("kept", true);
+    let mut prefs = bionichat_core::Prefs::default();
+    web.store(&mut prefs);
+    assert!(prefs.web.contains_key("gone"));
+
+    web.forget("gone");
+    web.store(&mut prefs);
+    assert!(!prefs.web.contains_key("gone"), "a dead session leaves no pane");
+    assert!(prefs.web.contains_key("kept"), "the other session keeps its pane");
+    assert!(!web.is_open("gone"));
 }
 
 /// The engine profile lives inside the app's own state directory, never at a

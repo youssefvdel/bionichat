@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.1.4] - 2026-12-05
+
+### Changed
+
+- The Web toggle now carries its state in its accessible name (`Web pane, on` /
+  `Web pane, off`), not only in the button's fill, so a reader who cannot see the
+  colour still knows whether the pane is open.
+
+### Fixed
+
+- Deleting a session drops its web pane: the tab closes and its remembered page
+  leaves `prefs.json`. The pane map is now rebuilt from the live sessions on
+  every save instead of merged into, so no entry can outlive the session.
+- Tests now cover every engine status the pane can show — `Unchecked`,
+  `Installed`, `Connecting`, `Verifying`, `Paused` (with its reason) and
+  `Unsupported` — plus the pane removal that a deleted session owes. Two
+  mutations (Verifying drawn as Starting; the removal deleted) were run against
+  them and both went red before the code was restored.
+
+
 Every user-visible change, newest first. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).

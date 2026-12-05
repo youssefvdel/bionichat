@@ -14,7 +14,7 @@ members = [
 # The product version lives here and only here. Every crate inherits it:
 # `version.workspace = true`. A release bumps this line.
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 
 # Rune is pre-release: one rev, pinned here, bumped deliberately. `dev` is
 # never rewritten, so every crate below resolves against the same commit.
