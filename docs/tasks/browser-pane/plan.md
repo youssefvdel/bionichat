@@ -42,6 +42,40 @@ the same Rune rev this app can move to.
 | socket and profile can be redirected per app | `OPENCODE_BROWSER_SOCKET`, `OPENCODE_BROWSER_PROFILE` |
 | usage loop is three calls | `examples/load_timing.rs`: `BrowserHost::new()`, `open_tab(url)`, `host.poll()` per frame |
 
+## The engine installs itself
+
+`%LOCALAPPDATA%\co.anomaly.opencode\browser-engine\<version>\` is a **shared
+cache**, not a dependency on OpenCode (installer.rs:329: "shared by every app
+that shows a browser pane"). A machine that never installed OpenCode starts
+with an empty cache and `browser-pane` fetches the engine on demand: resumable,
+sha256-checked, Authenticode-checked against the publisher, unpacked once per
+version. The PC has it only because OpenCode Rune is installed here.
+
+Measured today from the live index (`anoma.ly/release/opencode-rune/
+browser-engine/stable.json`, engine `156.0.26-36`):
+
+| platform | CEF archive | wrapper |
+|---|---|---|
+| **windows-x64** | **144.5 MB** | 3.5 MB |
+| linux-x64 | 133.1 MB | 1.9 MB |
+| macos-arm64 | 129.8 MB | 2.9 MB |
+
+So first use on a clean machine downloads ~148 MB. That is a visible cost, not
+a hidden one:
+
+- the **Web** pane, on first open, shows `Downloading 42% · 61 MB of 145 MB`,
+  then `Verifying`, then the page — with a Cancel;
+- a prefetch after the window settles is allowed, but only after the user has
+  opened a session once (no 148 MB pull on a first launch that never asks for a
+  browser);
+- `scripts/release.sh` bakes `OPENCODE_BROWSER_ENGINE_TRUST` and
+  `OPENCODE_BROWSER_CEF_TRUST` to the `sha256:` of the archives it published,
+  so a build trusts exact bytes, not whatever the CDN serves that day.
+
+One shared cache means bionichat and OpenCode Rune can install different engine
+versions side by side; the installer picks the newest usable one. That is the
+intended behavior and it is why the folder is not app-private.
+
 ## Decision
 
 **Adopt the newer Rune rev and depend on `browser-pane` (git, `engine`
