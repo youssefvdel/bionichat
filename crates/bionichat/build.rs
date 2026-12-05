@@ -22,14 +22,26 @@ fn main() {
 
     let icon = Path::new(&manifest).join("../../assets/logo/favicon.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
+    assert!(
+        icon.exists(),
+        "the icon is missing at {}: the exe would build with no icon",
+        icon.display()
+    );
 
     let script = Path::new(&out).join("bionichat.rc");
     let resource = Path::new(&out).join("bionichat.res");
-    std::fs::write(&script, format!("1 ICON \"{}\"\n", icon.display()))
+    std::fs::write(&script, format!("1 ICON \"{}\"\n", rc_escape(&icon)))
         .expect("write the icon resource script");
 
     compile(&compilers(&target), &script, &resource);
     println!("cargo:rustc-link-arg={}", resource.display());
+}
+
+/// An RC string literal uses C escapes, so a Windows path's `\\U` is read as an
+/// escape: `C:\\Users\\...` became `C:Users...` and the resource compiler
+/// looked for a file that does not exist. Doubling the separator is the fix.
+fn rc_escape(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 /// The configured compiler wins, then the host's LLVM one, then a real Windows
