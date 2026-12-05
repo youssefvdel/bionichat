@@ -30,6 +30,8 @@ the same Rune rev this app can move to.
 | fact | evidence |
 |---|---|
 | bionichat compiles on Rune `0fe180b4` (the rev OpenCode Rune uses) | `cargo check -p bionichat`: exit 0, 0 errors |
+| the bump passes the whole suite | core 201, app 36+1, bash 8, fs 11, clippy clean, size 0 (2026-12-05) |
+| `browser-pane` + `engine` resolves against bionichat | `cargo check -p bionichat`: exit 0, 0 errors (spike worktree) |
 | bionichat's current pin is `4918969` | `Cargo.toml:27` |
 | OpenCode Rune's pin is `0fe180b4` | `~/Projects/opencode-rune/Cargo.toml:79` |
 | `browser-pane` is a pure-Rust Rune client for the CEF sidecar | `crates/browser-pane/src/lib.rs` |
