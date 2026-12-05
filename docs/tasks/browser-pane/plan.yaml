@@ -1,0 +1,173 @@
+task: task-mxavdrzf-2255f95c
+status: in-review
+rounds: 0
+goal: Give bionichat an in-app web pane beside each session's tool calls, drawn by the OpenCode Browser Engine through the browser-pane crate on Rune NativeSurface. Off by default; per-session toggle opens one tab (default https://chatgpt.com/), URL remembered per session; pane shows engine lifecycle instead of a blank box; engine fetched on demand only when the pane is first opened; socket and profile under bionichat's own state dir. Bump to 0.1.3 with CHANGELOG section; keep rune at 0fe180b4, pin browser-pane at ab8cc6e7 with engine feature.
+scope:
+  writes:
+    - Cargo.toml (version 0.1.2 -> 0.1.3 only)
+    - CHANGELOG.md (new ## [0.1.3] - 2026-12-05 section)
+    - crates/bionichat/Cargo.toml (add browser-pane dep with engine feature)
+    - crates/bionichat/src/web.rs and crates/bionichat/src/web/* (new; status card + surface + env + open-action gate)
+    - crates/bionichat/src/state.rs (per-session web map: open flag + url; no hub change)
+    - crates/bionichat/src/session_view.rs (header Web toggle + conditional split; default path byte-identical layout)
+    - crates/bionichat/src/main.rs (set OPENCODE_BROWSER_SOCKET/PROFILE under state dir before first host; poll hook drains host)
+    - Cargo.lock (mechanically updated by cargo, not hand-edited)
+  not_touched:
+    - rune pin (0fe180b4b24a9aae30c6f0ad2dda97ed31102020) and [patch.crates-io] entries
+    - crates/bionichat-core (no hub/sessions.json change; per-session URL lives in window prefs.json)
+    - tunnel, hub serve path, update feed, Windows PC, no new listening port
+    - ergonomics scene list in tests/ergonomics.rs (no new measured scene; avoids moving the 60 s gate)
+options:
+  - id: OPT-1
+    idea: One BrowserHost per session, constructed at launch, open_tab called from the view when the toggle reads on.
+    verdict: rejected
+    why: Costs one socket/host per session and invites render-path opens; construction itself is download-free (F-26) but N hosts multiply socket/profile bookkeeping and make the no-download-before-open proof harder (every render path must be audited). Loses on cost and risk to OPT-2.
+  - id: OPT-2
+    idea: One process-wide lazily-created BrowserHost plus a per-session tab map; the only open_tab call site is the explicit open action, and the pane view is a pure function of EngineStatus.
+    verdict: chosen
+    why: Wins on cost (one socket, one profile dir, one download job), risk (single audit point for ACC-9; status card unit-testable without an engine per F-13/F-28), and reversibility (delete the web module and the session_view branch and the app is the old layout). Passes ACC-4/ACC-5 where OPT-3 cannot.
+  - id: OPT-3
+    idea: Depend on browser-pane without the engine feature and render an Unsupported card only.
+    verdict: rejected
+    why: Cheapest compile but cannot pass ACC-1 (engine feature required), ACC-4 (Ready branch never reachable even as a pure function of a real EngineStatus), or the contract's lifecycle list. A cheap option that fails acceptance loses to a costly one that passes.
+decisions:
+  - id: ADR-1
+    decision: Single lazy process-wide BrowserHost over per-session hosts (beats OPT-1).
+    reason: One socket/profile pair under the state dir, one prefetch job, one place to prove no-download-before-open.
+  - id: ADR-2
+    decision: Pane view takes EngineStatus as a value, not a &BrowserHost (beats reading the live host in the view).
+    reason: MockStatus is pub(crate) to browser-pane (F-13), so only a pure function is unit-testable on this Linux host; Ready is proven via surface_el key presence (F-12/F-28).
+  - id: ADR-3
+    decision: Per-session open flag + URL live in window prefs.json Stored DTO, not hub sessions.json (beats hub-owned store).
+    reason: sessions.json is hub-rewritten (O-05); window prefs already versioned with unknown-key tolerance and a load-failure-to-defaults rule.
+  - id: ADR-4
+    decision: Cancel dismisses the pane and stops waiting; it does not abort the process-wide download (beats pretending a public cancel exists).
+    reason: browser-pane exposes no public download cancel (F-11); only retry_install is public. Contract wording is satisfied by a Cancel control that closes/stops-waiting, documented as such.
+appetite: One focused patch; scope cut before quality. No new port, no hub change, no ergonomics-scene change. If the split threatens the 600-line or clippy gates, the pane ships as a narrower card first and the split follows in a second patch.
+steps:
+  - id: S1
+    req: ACC-7, ACC-10
+    files:
+      - crates/bionichat/Cargo.toml
+      - Cargo.toml
+      - CHANGELOG.md
+    does: Add browser-pane = { git = "https://github.com/anomalyco/opencode-rune", rev = "ab8cc6e7eddd9bea3475988cf18906e357d3184a", features = ["engine"] }; bump [workspace.package] to 0.1.3; prepend ## [0.1.3] - 2026-12-05 describing the pane, lifecycle states, lazy fetch, state-dir socket/profile, default-off.
+    check: C7 (rg dep line), C9 (rg version + changelog); cargo metadata resolves browser-pane 0.0.1 next to rune 0.0.1 with no conflict.
+  - id: S2
+    req: ACC-8
+    files:
+      - crates/bionichat/src/web/env.rs (new, < 120 lines)
+      - crates/bionichat/src/main.rs
+    does: Before the first BrowserHost exists, set OPENCODE_BROWSER_SOCKET=<state_dir>/browser/socket and OPENCODE_BROWSER_PROFILE=<state_dir>/browser/profile; create the socket parent with mode 0700 on Linux (custom_socket rejects otherwise, F-09). Never reuse OpenCode defaults. Provide pure fn browser_paths(state_dir) -> (socket, profile) for the test.
+    check: C8 (rg both env names in crates/bionichat/src + unit test asserting paths sit under state_dir and socket parent is browser/).
+  - id: S3
+    req: contract per-session toggle + remembered URL
+    files:
+      - crates/bionichat/src/state.rs
+      - crates/bionichat-core/src/prefs.rs (only if Stored needs new optional fields; additive, defaulted)
+    does: "Add web: HashMap<sid, WebPane { open: bool, url: String }> to State (default closed); default URL https://chatgpt.com/ for a session with no entry; persist map in prefs.json Stored (versioned, unknown-key tolerant). No hub/sessions.json change."
+    check: Unit test round-trips open+url through save/load; State::default has empty map (off by default).
+  - id: S4
+    req: ACC-4
+    files:
+      - crates/bionichat/src/web/pane.rs (new, < 300 lines)
+    does: "Pure fn web_pane(status: &EngineStatus, surface: El, k: &Kit) -> El. Non-Ready (Unchecked, Downloading{done/total}+Cancel-dismiss, Verifying, NotInstalled, Failed) renders a status card with Fault::Display wording and byte counts; Ready renders the passed surface element (host.surface_el key web-surface). No fetch/prepare/open_tab call in this file."
+    check: C4 (cargo test -p bionichat web_pane proves card branch draws no surface key and Ready branch draws web-surface key; deleting the card branch fails the test).
+  - id: S5
+    req: ACC-5
+    files:
+      - crates/bionichat/src/session_view.rs
+    does: Header gains a GLOBE IconButton Web toggle (existing header pattern, F-23); when off, return the exact current layout (no split, no extra chrome); when on, draw row(call list | web pane) with remembered URL. Toggle flips State.web[ sid ].open and, only on open, calls the S6 open action.
+    check: "C5 (session_view_default test: toggle off draws session-scroll and no web-surface/web-status key)."
+  - id: S6
+    req: ACC-9
+    files:
+      - crates/bionichat/src/web/host.rs (new, < 250 lines)
+      - crates/bionichat/src/main.rs (AppSpec poll hook)
+    does: Sole open_tab call site lives in open_web(sid, url) invoked only from the toggle-on action; never from launch, view, or poll. Host created lazily there (BrowserHost::new/with_socket under the S2 env). Poll hook calls host.poll() and drains engine messages; view never advances the host (F-29). No fetch_in_background/prepare call anywhere (F-10).
+    check: C9 (rg proves open_tab/fetch_in_background/prepare appear only in host.rs open path; unit test asserts initial status path starts Unchecked and prepare is never called; report names the grep).
+  - id: S7
+    req: ACC-2, ACC-3, ACC-6
+    files:
+      - crates/bionichat/src/web/tests.rs (or inline #[cfg(test)])
+      - scripts/check-file-size.sh (run, not edited)
+    does: "Add web_pane + session_view_default + env-path tests; keep every .rs <= 600 lines (nearest limits: scenes 541, servers 522 — do not grow those files); keep clippy denies clean (too_many_lines/args, type_complexity)."
+    check: C2, C3, C6 (both test suites green; clippy + file-size script exit 0).
+checks:
+  - id: C1
+    cmd: cargo check -p bionichat
+    expect: exit 0; browser-pane v0.0.1 at rev ab8cc6e7 in the build log
+  - id: C2
+    cmd: cargo test -p bionichat-core
+    expect: at least 201 passed, 0 failed
+  - id: C3
+    cmd: cargo test -p bionichat
+    expect: at least 36 passed plus the new web-pane tests, 0 failed
+  - id: C4
+    cmd: cargo test -p bionichat web_pane
+    expect: pass; covers status-card branch (no surface) and Ready branch (surface key present)
+  - id: C5
+    cmd: cargo test -p bionichat session_view_default
+    expect: pass; Web-off layout draws call list alone with no split
+  - id: C6
+    cmd: cargo clippy --workspace --all-targets -- -D warnings && bash scripts/check-file-size.sh
+    expect: both exit 0; every .rs <= 600 lines
+  - id: C7
+    cmd: rg -q 'browser-pane = \{ git = "https://github.com/anomalyco/opencode-rune", rev = "ab8cc6e7eddd9bea3475988cf18906e357d3184a".*features = \["engine"\]' crates/bionichat/Cargo.toml
+    expect: exit 0
+  - id: C8
+    cmd: rg -q 'OPENCODE_BROWSER_SOCKET' crates/bionichat/src && rg -q 'OPENCODE_BROWSER_PROFILE' crates/bionichat/src
+    expect: exit 0, plus a unit test asserting both paths sit under the app state dir
+  - id: C9
+    cmd: rg -q '## \[0.1.3\] - 2026-12-05' CHANGELOG.md && rg -q 'version = "0.1.3"' Cargo.toml
+    expect: exit 0 (contract ACC-9/ACC-10 share one command slot; the no-download proof itself is the S6 code-path grep + test documented in the report)
+acceptance_map:
+  ACC-1: C1
+  ACC-2: C2
+  ACC-3: C3
+  ACC-4: C4
+  ACC-5: C5
+  ACC-6: C6
+  ACC-7: C7
+  ACC-8: C8
+  ACC-9: S6-check (open_tab/fetch_in_background/prepare grep confined to open action + test)
+  ACC-10: C9
+test_plan:
+  hardest: web_pane Ready-vs-card test through the real view with a status value (no engine on Linux); deleting the card branch must fail.
+  failure_path: Failed(Fault) card renders Fault::Display sentence + retry_install entry; NotInstalled path on this host (CEF cannot run here).
+  empty: Web off by default — session_view_default proves no split, existing call list alone.
+  large: Full cargo test -p bionichat + clippy + file-size gate; no new ergonomics scene so the 60 s gate is unmoved.
+risks_ref: risks.yaml
+rollout:
+  flag: Per-session Web toggle, default off; no global flag, no new port.
+  rollback: Close the pane (toggle off) or revert the four files in S2-S6; prefs.json ignores unknown web keys on downgrade.
+  stop_metric: Any gate in C1-C9 red, or any .rs over 600 lines — stop, do not weaken gates.
+definition_of_done:
+  - All of C1-C9 exit 0 with the commands quoted above.
+  - No #[ignore], no skipped tests, no #[allow(dead_code)], no lowered limits.
+  - Report states what could not run on Linux (CEF engine) with the attempted command.
+sources:
+  - fact: browser-pane at rev ab8cc6e7 has engine = [authenticode, libc, memchr, net-trust, ring, rusqlite, rusty-leveldb, security-framework, sha2, ureq, uds_windows, windows, zstd]; default = [].
+    checked: 2026-12-05
+    source: https://raw.githubusercontent.com/anomalyco/opencode-rune/ab8cc6e7eddd9bea3475988cf18906e357d3184a/crates/browser-pane/Cargo.toml (fetched today)
+  - fact: browser-pane README — engine fetched on first page from build source, verified against trust rule; debug stand-in 127.0.0.1:47981; release ignores OPENCODE_BROWSER_SOCKET/BIN/APP.
+    checked: 2026-12-05
+    source: https://raw.githubusercontent.com/anomalyco/opencode-rune/ab8cc6e7eddd9bea3475988cf18906e357d3184a/crates/browser-pane/README.md (fetched today)
+  - fact: Commit ab8cc6e7eddd9bea3475988cf18906e357d3184a exists on anomalyco/opencode-rune.
+    checked: 2026-12-05
+    source: https://github.com/anomalyco/opencode-rune/commit/ab8cc6e7eddd9bea3475988cf18906e357d3184a (fetched today)
+  - fact: Zero Chromium at startup; browser pane fetches CEF sidecar lazily on demand; if never opened, never paid for.
+    checked: 2026-12-05
+    source: https://github.com/anomalyco/opencode-rune (fetched today via websearch)
+  - fact: Workspace 0.1.2, rune rev 0fe180b4, baseline green (core 201, app 36+1 ergonomics), browser-pane API/lifecycle/socket-validation/download-trigger facts F-06 through F-13/F-25/F-26/F-28/F-29 and compile probe F-30.
+    checked: 2026-12-05
+    source: explorer.yaml in task folder (this-box evidence, reused not re-run by planner)
+findings_answered:
+  - id: O-03
+    answer: Adopted F-28 in ADR-2/S4 — prove Ready by asserting the web-surface key from surface_el is present vs absent; no --tree/native-surface dump needed for ACC-4.
+  - id: O-04
+    answer: Decided in ADR-4/S4 — Cancel closes the pane and stops waiting; no public download abort exists (F-11), so the card documents this and retry uses retry_install.
+  - id: O-05
+    answer: Decided in ADR-3/S3 — per-session URL lives in window prefs.json Stored DTO, never in hub sessions.json.
+  - id: O-06
+    answer: Recorded in test_plan/rollout/DoD — CEF cannot run on this Linux host; prove NotInstalled/Failed card paths here and report the unrun engine command explicitly.
